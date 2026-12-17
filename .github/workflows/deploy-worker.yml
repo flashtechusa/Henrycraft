@@ -32,7 +32,12 @@ permissions:
 
 jobs:
   deploy:
-    runs-on: ubuntu-latest
+    # Pinned, not ubuntu-latest. On 17 Dec 2026 the latest label rolled over to
+    # Ubuntu 26.04 and every run died at "Playwright does not support chromium on
+    # ubuntu26.04-x64" - the Worker silently stopped deploying while the game
+    # itself, which GitHub Pages publishes separately, carried on updating. Move
+    # this deliberately, with a Playwright version that supports the new image.
+    runs-on: ubuntu-24.04
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
