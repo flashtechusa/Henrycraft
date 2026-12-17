@@ -5774,6 +5774,311 @@ function findSpawn(){
 
 var input={fwd:0,strafe:0,jump:false,down:false};
 
+/* ---------------- roller coasters ----------------
+
+   Henry wants to be a roller coaster designer when he grows up. He builds them in
+   Minecraft already, and the thing he complains about is the one thing Minecraft
+   cannot fix: a curve made of cubes is a staircase.
+
+   This game learned that the hard way. See layTrack, where the racing circuit was
+   flattened to one height because a gentle gradient, quantised to blocks, bounced
+   the kart the whole way round - twelve one-block steps a lap, and he looked at it
+   and saw steps. So a coaster here is NOT made of blocks, and that is the whole
+   reason it is worth building here rather than in the game he already has. What he
+   places are control points; what gets DRAWN is a tube swept along a smooth curve
+   through them, at whatever resolution looks right. The block grid never comes into
+   it, which also means the track is not bounded by the forty-block ceiling the
+   world has - it lives in the scene, not in the array.
+
+   Three pieces of machinery, in order.
+
+   coasterSpline smooths the control points and resamples them at an even step, so
+   the car travels at a steady speed rather than hurrying through the gaps between
+   the points he happened to place.
+
+   coasterFrames gives every sample a forward, a sideways and an up. Each one is
+   carried forward from the sample before it by the smallest rotation that lines
+   the two up - "parallel transport" - rather than built fresh from a fixed world
+   up. That single choice is what makes a loop possible: the moment a track points
+   straight at the sky, a fixed up-vector is parallel to it, the sideways direction
+   is undefined, and the rails flip inside out. A carried frame has no such moment,
+   because it never asks which way up the world is.
+
+   coasterBuild sweeps two rails, a spine, sleepers and supports along those frames.
+*/
+var COASTER_STEP=0.42;        /* distance between samples along the curve */
+var COASTER_GAUGE=0.78;       /* centre to centre of the two rails */
+var COASTER_RAIL=0.085;       /* half-thickness of a rail */
+var COASTER_TIE_EVERY=3;      /* a sleeper every nth sample */
+var COASTER_BANK_MAX=1.05;    /* how far it leans into a bend, in radians */
+
+function rcV(x,y,z){ return {x:x,y:y,z:z}; }
+function rcSub(a,b){ return rcV(a.x-b.x, a.y-b.y, a.z-b.z); }
+function rcCross(a,b){
+  return rcV(a.y*b.z-a.z*b.y, a.z*b.x-a.x*b.z, a.x*b.y-a.y*b.x);
+}
+function rcDot(a,b){ return a.x*b.x+a.y*b.y+a.z*b.z; }
+function rcLen(a){ return Math.sqrt(rcDot(a,a)); }
+function rcNorm(a){ var l=rcLen(a)||1; return rcV(a.x/l,a.y/l,a.z/l); }
+function rcScale(a,s){ return rcV(a.x*s,a.y*s,a.z*s); }
+/* Rodrigues: v turned about a unit axis by an angle. */
+function rcRotate(v,ax,ang){
+  var c=Math.cos(ang), s=Math.sin(ang), cr=rcCross(ax,v), d=rcDot(ax,v)*(1-c);
+  return rcV(v.x*c+cr.x*s+ax.x*d, v.y*c+cr.y*s+ax.y*d, v.z*c+cr.z*s+ax.z*d);
+}
+
+/* Catmull-Rom through the control points, in three dimensions, then walked at a
+   constant step. The walk is the half that matters for riding: without it the car
+   covers each span between control points in the same time whatever its length,
+   which reads as the ride speeding up and slowing down for no reason. */
+function coasterSpline(P,closed,step){
+  if(!P||P.length<3) return [];
+  var raw=[], n=P.length, i, t;
+  var segs=closed?n:n-1;
+  for(i=0;i<segs;i++){
+    var p0=P[closed?(i-1+n)%n:Math.max(0,i-1)];
+    var p1=P[i%n];
+    var p2=P[closed?(i+1)%n:Math.min(n-1,i+1)];
+    var p3=P[closed?(i+2)%n:Math.min(n-1,i+2)];
+    for(t=0;t<1;t+=0.04){
+      var t2=t*t, t3=t2*t;
+      raw.push({
+        x:0.5*((2*p1.x)+(-p0.x+p2.x)*t+(2*p0.x-5*p1.x+4*p2.x-p3.x)*t2+(-p0.x+3*p1.x-3*p2.x+p3.x)*t3),
+        y:0.5*((2*p1.y)+(-p0.y+p2.y)*t+(2*p0.y-5*p1.y+4*p2.y-p3.y)*t2+(-p0.y+3*p1.y-3*p2.y+p3.y)*t3),
+        z:0.5*((2*p1.z)+(-p0.z+p2.z)*t+(2*p0.z-5*p1.z+4*p2.z-p3.z)*t2+(-p0.z+3*p1.z-3*p2.z+p3.z)*t3),
+        roll:(p1.roll||0)+(((p2.roll||0)-(p1.roll||0))*t)
+      });
+    }
+  }
+  if(!closed) raw.push({x:P[n-1].x,y:P[n-1].y,z:P[n-1].z,roll:P[n-1].roll||0});
+  var out=[{x:raw[0].x,y:raw[0].y,z:raw[0].z,roll:raw[0].roll}], acc=0;
+  var count=closed?raw.length:raw.length-1;
+  for(i=1;i<=count;i++){
+    var a=raw[i-1], b=raw[i%raw.length];
+    var d=Math.hypot(b.x-a.x,b.y-a.y,b.z-a.z);
+    if(d<1e-9) continue;
+    var walked=0;
+    while(acc+d-walked>=step){
+      walked+=step-acc; acc=0;
+      var f=walked/d;
+      out.push({x:a.x+(b.x-a.x)*f, y:a.y+(b.y-a.y)*f, z:a.z+(b.z-a.z)*f,
+                roll:a.roll+(b.roll-a.roll)*f});
+    }
+    acc+=d-walked;
+  }
+  return out;
+}
+
+/* A forward, a sideways and an up at every sample - see the note at the top of the
+   section for why this is carried rather than computed from the world's up. */
+function coasterFrames(pts,closed){
+  var n=pts.length, out=[], i;
+  if(n<3) return out;
+  var T=[];
+  for(i=0;i<n;i++){
+    var a=pts[closed?(i-1+n)%n:Math.max(0,i-1)];
+    var b=pts[closed?(i+1)%n:Math.min(n-1,i+1)];
+    T.push(rcNorm(rcSub(b,a)));
+  }
+  var up=rcV(0,1,0);
+  if(Math.abs(rcDot(T[0],up))>0.95) up=rcV(1,0,0);
+  var N=rcNorm(rcCross(up,T[0]));
+  for(i=0;i<n;i++){
+    if(i>0){
+      var ax=rcCross(T[i-1],T[i]), s=rcLen(ax);
+      if(s>1e-7){
+        N=rcRotate(N, rcScale(ax,1/s), Math.atan2(s, rcDot(T[i-1],T[i])));
+      }
+    }
+    /* Pulled back square to the forward every sample. Rounding walks it off over a
+       few hundred of them, and a sideways that is not square to the track is a rail
+       that slowly wanders away from its partner. */
+    N=rcNorm(rcSub(N, rcScale(T[i], rcDot(N,T[i]))));
+    out.push({p:pts[i], T:T[i], N:N, U:rcNorm(rcCross(T[i],N)),
+              roll:pts[i].roll||0, bank:0});
+  }
+  return out;
+}
+
+/* Lean into the bends. Measured flat on purpose: a loop is not a bend, and asking
+   how much the forward direction turns in three dimensions would have the car
+   banking hardest exactly where it is already upside down. The lean is faded out as
+   the track points at the sky, where "which way is sideways, flat" stops meaning
+   anything, and smoothed afterwards so it does not twitch wherever the curve does. */
+function coasterBank(fr,closed){
+  var n=fr.length, i;
+  if(!n) return;
+  for(i=0;i<n;i++){
+    var a=fr[closed?(i-1+n)%n:Math.max(0,i-1)].T;
+    var b=fr[closed?(i+1)%n:Math.min(n-1,i+1)].T;
+    var d=Math.atan2(b.z,b.x)-Math.atan2(a.z,a.x);
+    while(d>Math.PI) d-=2*Math.PI;
+    while(d<-Math.PI) d+=2*Math.PI;
+    var flat=Math.hypot(fr[i].T.x,fr[i].T.z);      /* 1 level, 0 straight up */
+    fr[i].bank=Math.max(-COASTER_BANK_MAX,
+                Math.min(COASTER_BANK_MAX, -d*3.4))*flat*flat;
+  }
+  for(var pass=0;pass<10;pass++){
+    var prev=fr.map(function(f){ return f.bank; });
+    for(i=0;i<n;i++){
+      var l=prev[closed?(i-1+n)%n:Math.max(0,i-1)];
+      var r=prev[closed?(i+1)%n:Math.min(n-1,i+1)];
+      fr[i].bank=prev[i]*0.5+(l+r)*0.25;
+    }
+  }
+  for(i=0;i<n;i++){
+    var ang=fr[i].bank+fr[i].roll;
+    if(!ang) continue;
+    fr[i].N=rcRotate(fr[i].N,fr[i].T,ang);
+    fr[i].U=rcNorm(rcCross(fr[i].T,fr[i].N));
+  }
+}
+
+/* The four corners of a rectangular cross-section, in the frame's own sideways and
+   up, as points in the world. */
+function rcRing(f,ox,oy,hw,hh){
+  var c=[[-hw,-hh],[hw,-hh],[hw,hh],[-hw,hh]], out=[], k;
+  for(k=0;k<4;k++){
+    var a=ox+c[k][0], b=oy+c[k][1];
+    out.push(rcV(f.p.x+f.N.x*a+f.U.x*b,
+                 f.p.y+f.N.y*a+f.U.y*b,
+                 f.p.z+f.N.z*a+f.U.z*b));
+  }
+  return out;
+}
+function rcQuad(P,A,B,C,D){
+  P.push(A.x,A.y,A.z, B.x,B.y,B.z, C.x,C.y,C.z);
+  P.push(A.x,A.y,A.z, C.x,C.y,C.z, D.x,D.y,D.z);
+}
+/* One bar swept the length of the track at a fixed offset from its centre. */
+function rcTube(fr,closed,ox,oy,hw,hh,P){
+  var n=fr.length, last=closed?n:n-1, i,k;
+  for(i=0;i<last;i++){
+    var A=rcRing(fr[i],ox,oy,hw,hh), B=rcRing(fr[(i+1)%n],ox,oy,hw,hh);
+    for(k=0;k<4;k++){
+      var j=(k+1)&3;
+      rcQuad(P,A[k],B[k],B[j],A[j]);
+    }
+  }
+}
+/* A short bar across the track at one sample: a sleeper, or a support's foot. */
+function rcBar(f,alongT,ox,oy,hw,hh,P){
+  var a={p:rcV(f.p.x-f.T.x*alongT, f.p.y-f.T.y*alongT, f.p.z-f.T.z*alongT),
+         T:f.T, N:f.N, U:f.U};
+  var b={p:rcV(f.p.x+f.T.x*alongT, f.p.y+f.T.y*alongT, f.p.z+f.T.z*alongT),
+         T:f.T, N:f.N, U:f.U};
+  var A=rcRing(a,ox,oy,hw,hh), B=rcRing(b,ox,oy,hw,hh), k;
+  for(k=0;k<4;k++){ var j=(k+1)&3; rcQuad(P,A[k],B[k],B[j],A[j]); }
+  rcQuad(P,A[3],A[2],A[1],A[0]);
+  rcQuad(P,B[0],B[1],B[2],B[3]);
+}
+/* An upright box between two points in the world, for the legs holding it up. */
+function rcPost(x,y0,y1,z,hw,P){
+  if(y1-y0<0.2) return;
+  var c=[[-hw,-hw],[hw,-hw],[hw,hw],[-hw,hw]], lo=[], hi=[], k;
+  for(k=0;k<4;k++){
+    lo.push(rcV(x+c[k][0], y0, z+c[k][1]));
+    hi.push(rcV(x+c[k][0], y1, z+c[k][1]));
+  }
+  for(k=0;k<4;k++){ var j=(k+1)&3; rcQuad(P,lo[k],hi[k],hi[j],lo[j]); }
+}
+
+var coasterMeshes=[];
+function coasterClear(){
+  coasterMeshes.forEach(function(m){
+    scene.remove(m);
+    if(m.geometry) m.geometry.dispose();
+  });
+  coasterMeshes.length=0;
+}
+function rcMesh(P,colour){
+  if(!P.length) return null;
+  var g=new THREE.BufferGeometry();
+  g.setAttribute('position',new THREE.Float32BufferAttribute(P,3));
+  g.computeVertexNormals();
+  var m=new THREE.Mesh(g,new THREE.MeshLambertMaterial({color:srgb(colour)}));
+  scene.add(m);
+  coasterMeshes.push(m);
+  return m;
+}
+/* Rails, spine, sleepers and legs, from a set of frames. */
+function coasterBuild(fr,closed){
+  var rail=[], tie=[], leg=[], i;
+  var n=fr.length;
+  if(!n) return {rails:0,ties:0,legs:0};
+  rcTube(fr,closed,-COASTER_GAUGE/2,0,COASTER_RAIL,COASTER_RAIL,rail);
+  rcTube(fr,closed, COASTER_GAUGE/2,0,COASTER_RAIL,COASTER_RAIL,rail);
+  rcTube(fr,closed,0,-0.30,0.10,0.10,rail);           /* the spine under them */
+  var ties=0;
+  for(i=0;i<n;i+=COASTER_TIE_EVERY){
+    if(!closed && i+1>=n) break;
+    rcBar(fr[i],0.07,0,-0.15,COASTER_GAUGE/2+0.06,0.055,tie);
+    ties++;
+  }
+  /* A leg every so often, straight down to whatever is underneath. Skipped where
+     the track is already near the ground, and where it is upside down - a loop does
+     not stand on stilts. */
+  var legs=0;
+  for(i=0;i<n;i+=14){
+    var f=fr[i];
+    if(f.U.y<0.35) continue;                          /* banked hard or inverted */
+    var gx=Math.floor(f.p.x), gz=Math.floor(f.p.z);
+    if(gx<0||gz<0||gx>=WX||gz>=WZ) continue;
+    var gy=surfaceY(gx,gz);
+    if(f.p.y-gy<1.2) continue;
+    rcPost(f.p.x,gy,f.p.y-0.42,f.p.z,0.11,leg);
+    legs++;
+  }
+  rcMesh(rail,0xe8532b);                              /* orange-red rails */
+  rcMesh(tie, 0x44505f);                              /* dark steel sleepers */
+  rcMesh(leg, 0x8d97a6);                              /* pale grey legs */
+  return {rails:rail.length/9, ties:ties, legs:legs};
+}
+
+/* The whole thing, from a list of control points to something standing in the
+   world. Returns what it built so a test can measure it. */
+var coaster=null;
+function coasterShow(P,closed){
+  coasterClear();
+  var pts=coasterSpline(P,closed,COASTER_STEP);
+  var fr=coasterFrames(pts,closed);
+  coasterBank(fr,closed);
+  var built=coasterBuild(fr,closed);
+  coaster={pts:P.slice(), closed:!!closed, frames:fr,
+           length:pts.length*COASTER_STEP};
+  return {samples:pts.length, length:+coaster.length.toFixed(1),
+          tris:built.rails, ties:built.ties, legs:built.legs};
+}
+
+/* A circuit to look at and ride while the piece-by-piece building is being built:
+   a station, a lift hill, a drop, a vertical loop and a long banked turn home. The
+   loop is six control points curling back over themselves in the z-y plane, which
+   is all a loop is once the frames can be carried through it. */
+function coasterDemo(cx,cz,gy){
+  cx=(cx===undefined)?Math.floor(WX/2):cx;
+  cz=(cz===undefined)?Math.floor(WZ/2):cz;
+  gy=(gy===undefined)?surfaceY(cx,cz):gy;
+  var P=[
+    {x:cx-13, y:gy+1.4, z:cz-9},      /* station */
+    {x:cx-4,  y:gy+1.4, z:cz-9},
+    {x:cx+4,  y:gy+5,   z:cz-9},      /* lift hill */
+    {x:cx+11, y:gy+13,  z:cz-9},
+    {x:cx+15, y:gy+14,  z:cz-5},      /* the top */
+    {x:cx+14, y:gy+6,   z:cz-1},      /* the drop */
+    {x:cx+12, y:gy+2.2, z:cz+3},
+    {x:cx+12, y:gy+6,   z:cz+8},      /* into the loop */
+    {x:cx+12, y:gy+11,  z:cz+5.5},
+    {x:cx+12, y:gy+8,   z:cz+2.5},    /* over the top, upside down */
+    {x:cx+12, y:gy+3,   z:cz+4.5},
+    {x:cx+12, y:gy+2.4, z:cz+10},     /* out of it */
+    {x:cx+5,  y:gy+3.5, z:cz+15},     /* the long way home */
+    {x:cx-6,  y:gy+4.5, z:cz+14},
+    {x:cx-13, y:gy+3,   z:cz+7},
+    {x:cx-16, y:gy+2,   z:cz-2}
+  ];
+  return coasterShow(P,true);
+}
+
 /* ---------------- sitting down ----------------
    He asked to be able to sit at a table and on the toilet. A seat is a piece of
    furniture with a `seatY` - how far up its own block the seat is - and sitting is
@@ -11742,6 +12047,23 @@ window.__henrycraft={
                 z:+kartGroup.position.z.toFixed(2)}};
   },
   toggleKart:toggleKart,
+  /* Roller coasters. `coasterDemo` stands one in the world and reports what it
+     built; `coasterInfo` is what is standing there now. */
+  coasterDemo:coasterDemo, coasterShow:coasterShow, coasterClear:coasterClear,
+  coasterInfo:function(){
+    if(!coaster) return null;
+    var f=coaster.frames, i, lo=1e9, hi=-1e9, inverted=0;
+    for(i=0;i<f.length;i++){
+      lo=Math.min(lo,f[i].p.y); hi=Math.max(hi,f[i].p.y);
+      if(f[i].U.y<0) inverted++;
+    }
+    return {points:coaster.pts.length, samples:f.length, closed:coaster.closed,
+            length:+coaster.length.toFixed(1), low:+lo.toFixed(2), high:+hi.toFixed(2),
+            /* Samples whose up points at the ground: the loop, measured. */
+            inverted:inverted, meshes:coasterMeshes.length,
+            maxBank:+Math.max.apply(null,f.map(function(q){
+              return Math.abs(q.bank); })).toFixed(3)};
+  },
   laps:function(){ return lapCount; },
   /* Drifting and boosting, as numbers. */
   kartState:function(){
