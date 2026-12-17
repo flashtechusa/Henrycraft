@@ -1596,6 +1596,20 @@ function requireNode22() {
             riding.every(r => r.on && r.st), JSON.stringify(riding));
       await C1.evaluate(() => window.__henrycraft.rideOff());
       await C2.evaluate(() => window.__henrycraft.rideOff());
+      /* And a coaster turned into a water slide has to arrive as a water slide.
+         The kind is one short word riding with the pieces, and the server has its
+         own list of the two it will relay - so this is the check that the word
+         survives the trip rather than being dropped and defaulted back. */
+      await C1.evaluate(() => window.__henrycraft.trackSetKind('slide'));
+      const wetToo = await waitFor(C2, () =>
+        window.__henrycraft.trackState().kind === 'slide', null, 30000);
+      const wetBoth = await Promise.all([C1, C2].map(pg => pg.evaluate(() => ({
+        kind: window.__henrycraft.trackState().kind,
+        watery: window.__henrycraft.coasterInfo().watery,
+      }))));
+      check('turning it into a water slide turns it into one on both screens',
+            wetToo && wetBoth.every(b => b.kind === 'slide' && b.watery === true),
+            JSON.stringify(wetBoth));
       note(`a ${grew}-piece coaster built on one screen, ridden from both`);
       await retire(C1, C2);
     }

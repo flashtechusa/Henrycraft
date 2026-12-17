@@ -48,7 +48,7 @@ touches an existing one. Districts are picked from cards with a painted
 thumbnail of what that place looks like, so he can choose by looking rather than
 reading.
 
-Each district has one of six themes, fixed when it is created:
+Each district has one of seven themes, fixed when it is created:
 
 | Theme | What it looks like |
 | --- | --- |
@@ -58,6 +58,7 @@ Each district has one of six themes, fixed when it is created:
 | **Island Bay** | turquoise sea broken into islands, palms on the sand |
 | **Mushroom Hollow** | lilac sky, dark soil, giant red and purple mushrooms |
 | **Racing Circuit** | green country with a flat kart track cut through it, and four times the size &mdash; see below |
+| **Theme Park** | wide flat grass under a sunset sky, a pond and a few trees, four times the size &mdash; room to build rides in |
 
 New districts arrive already named &mdash; two friendly words like *Otter Bay* &mdash;
 with a dice button to re-roll. The name can be typed over, but typing is never
@@ -1357,11 +1358,93 @@ byte-identical path. That check used to cover the shark alone. It covers all of
 them now, and it fails on a crab given a drift towards him of one thousandth of a
 radian.
 
+## Roller coasters and water slides
+
+*"Henry has been obsessed with building rollercoasters and water parks in the real
+Minecraft game &mdash; he has even told me he wants to be a roller coaster designer when
+he gets older. Minecraft leaves a lot to be desired for building these, especially
+because they are not smooth."*
+
+**The coaster is not made of blocks, and that is the whole design.** There is a comment in
+`layTrack`, written for the racing circuits long before any of this, that says it plainly:
+*quantised to blocks, a gentle slope is a staircase*. That is exactly the complaint about
+Minecraft. So a coaster is a curve &mdash; a swept tube of rails, sleepers and legs built
+from a spline &mdash; and nothing about it is stored in the block array. It is also, for the
+same reason, not bound by the 40-block world ceiling.
+
+**What is stored is the list of pieces he pressed**, not the curve:
+`['station','up','up','loop','down','right']`. Three things fall out of that for nothing.
+Undo is popping the last word off. Saving a sixty-piece ride is a few hundred bytes rather
+than thousands of curve samples. And syncing is that same list, so two screens cannot hold
+different halves of a track &mdash; they each derive the identical shape from the identical
+recipe. That mattered more than it sounds: a coaster is the fourth thing in this game to
+live outside the `edits` map, and the other three each had to be taught twice, once to be
+written down and once to travel.
+
+### Why a loop works at all
+
+Each sample along the track carries its own idea of which way is up, and it gets that by
+**carrying the previous sample's frame forward** by the smallest rotation that lines it up
+&mdash; parallel transport &mdash; rather than building a fresh frame out of the world's up
+vector. The moment a track points straight at the sky, a world-up frame has no defined
+sideways and the rails turn inside out. A carried frame never asks which way up the world
+is, so it sails through an inversion without noticing. Banking is measured from the turn
+rate seen **flat**, and faded out as the track goes vertical, so the car does not try to
+bank hardest exactly where it is already upside down.
+
+The car and the camera are posed from that same frame, which is why the picture stays
+steady through a loop instead of snapping over at the top.
+
+### A water slide is the same thing, skinned twice
+
+Pick 🌊 **Water slide** instead of 🎢 **Coaster** at the top of the builder and the same
+curve is swept with a trough and a stream of water instead of two rails, he sits in a
+rubber ring instead of a car, and the brakes are heavier &mdash; water is not steel wheels,
+so the same hill is a slower trip down. Everything else is shared, including the loop, if
+he wants one.
+
+### Two rules it will not break
+
+**It never stalls.** Being stuck half way up a hill with no way off is a fail state, and
+this game does not have any, so there is always a chain under the car. The worst a badly
+judged hill can do is make it crawl over the top. He can build something hopeless and it
+will still bring him home.
+
+**The ground is a floor.** The track is a mesh, so nothing physically stops it burrowing
+&mdash; and a ride through solid stone is a ride through blackness, which looks broken. A
+DOWN that would end up under the ground is **written down as a LEVEL instead**, so the
+track runs along the ground rather than into it. Forgiving rather than refusing: the
+button still does something, it just does the sensible thing.
+
+Where that decision is made turned out to matter more than the decision itself. The first
+version clamped the curve as it was drawn, which quietly made the shape depend on the
+local terrain &mdash; and the two screens promptly derived tracks 63 and 60.9 blocks long
+from identical lists of pieces. Nothing in the drawing may look at the world. The choice
+belongs where the piece goes into the list, so the answer is written into the recipe that
+both screens share.
+
+### Where to build one
+
+Anywhere. A coaster can be built in any district he already has, because it is not
+part of the terrain. There is also a **Theme Park** district for when he wants the
+room: four times the size, nearly flat, with far less water than anywhere else, under
+a sunset sky. Getting that last part right took three goes &mdash; flat ground drowned
+the spawn, then the water ceiling sat below the land and there was no water at all,
+then a fifth of it came out as beach. All three passed the district checks, because
+those checks only assert things about the themes they name; it took reading the
+numbers to notice a theme park that was 63% sand.
+
+### Riding together
+
+Each of them rides their own car on the same track, so riding together needed **no new
+message at all** &mdash; their positions already travel. Sharing a single train would have
+needed real sync for a fraction of the fun.
+
 ## Controls
 
 **Computer** — `W A S D` walk, mouse looks, click digs, right-click builds,
 `Space` jumps, `Q` digs down, `E` digs up, `G` picks an animal up and puts it
-down, `B` fills the basket and rings it up, `C` takes a bite, `F` toggles flying (`Space` up,
+down, `B` fills the basket and rings it up, `C` takes a bite, `T` opens the coaster builder, `R` gets on and off a ride, `F` toggles flying (`Space` up,
 `Shift` down), `1`–`9` pick a block, `V` swaps view, `M` mutes, `Esc` pauses.
 
 **Tablet or phone** — left stick walks and turns, buttons on the right dig,
@@ -1451,7 +1534,9 @@ real Android build, so they only pass in CI.
 migrates with every block edit intact, that districts stay isolated from each
 other, that switching and returning restores everything, and that all six themes
 generate playable worlds over 20 seeds each with measurably different terrain and
-colours.
+colours (all seven of them now &mdash; and each theme's own entry in that table is
+the only thing asserted about it, which is how a theme park that was 63% sand
+passed every one of the 36 checks).
 
 `node tools/test-game.js` drives the real `index.html` in headless Chromium and
 asserts against the live world. It needs Playwright; set `PLAYWRIGHT_PATH` if it
@@ -1466,9 +1551,13 @@ picked up and carried and put down again, that a pen he filled still has the
 animals in it after leaving the district and coming back, that a basket fills from
 the shelves without emptying them and the till pays exactly what it came to, that
 every tier of a stack of shelves holds its own thing and can be shopped from, that
-no two boxes in any of the 42 props overlap or share a face plane, that his coins
-survive a full page reload, that fire never spreads, and the control layout at
-phone and desktop sizes.
+no two boxes in any of the 42 props overlap or share a face plane, that his coins,
+his shopping and his coaster all survive a full page reload, that a track built
+piece by piece climbs and turns upside down and a junk one is refused, that
+choosing a water slide really changes what is drawn and makes the same hill a
+slower trip down, that pressing DOWN at ground level runs along the ground
+instead of burrowing, that fire never spreads, and the control layout at phone
+and desktop sizes.
 
 `node tools/test-portals.js` covers portals: frame detection at every size from
 1×2 to 21×21 in both vertical planes, a specific hint for each wrong shape, and

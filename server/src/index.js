@@ -104,7 +104,10 @@ function safeCoaster(c) {
     if (!Number.isFinite(c[k])) return undefined;
   }
   if (Math.abs(c.x) > 400 || Math.abs(c.z) > 400 || c.y < -64 || c.y > 400) return undefined;
-  return {x: c.x, y: c.y, z: c.z, yaw: c.yaw, pieces};
+  /* Coaster or water slide, and nothing else. A record written before slides
+     existed carries no kind, and a coaster is the right thing to call it. */
+  const kind = c.kind === 'slide' ? 'slide' : 'coaster';
+  return {x: c.x, y: c.y, z: c.z, yaw: c.yaw, kind, pieces};
 }
 
 /* Where the animals are: two lists of [x, y, z, facing], one per animal and one
@@ -207,7 +210,7 @@ export default {
          see under `wrangler dev`, where there is no commit to name. */
       const commit = typeof env.COMMIT === 'string' && env.COMMIT ? env.COMMIT : 'dev';
       return new Response('ok look=1 characters=' + CHARACTER_NAMES.length +
-                          ' portals=1 standings=1 karts=1 reask=1 zoo=1 stock=1 eat=1 coaster=1' +
+                          ' portals=1 standings=1 karts=1 reask=1 zoo=1 stock=1 eat=1 coaster=1 slide=1' +
                           ' commit=' + commit.slice(0, 40),
                           {headers: {'content-type': 'text/plain'}});
     }

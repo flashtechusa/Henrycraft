@@ -206,6 +206,13 @@ body.touch #blockBtn{
 /* The coaster pieces: big, few, and labelled, because he is choosing a SHAPE
    rather than a block and the picture has to say which. */
 #trackGrid{display:grid;grid-template-columns:repeat(4,78px);gap:9px}
+#trackKinds{display:flex;gap:8px;margin:0 0 10px}
+#trackKinds .tkind{flex:1;display:flex;align-items:center;justify-content:center;gap:8px;
+  padding:10px 6px;border-radius:12px;cursor:pointer;
+  background:rgba(255,255,255,.10);border:2px solid transparent;color:#fff}
+#trackKinds .tkind i{font-style:normal;font-size:24px;line-height:1}
+#trackKinds .tkind span{font-size:15px;font-weight:700}
+#trackKinds .tkind.on{background:rgba(255,255,255,.26);border-color:#ffd23f}
 #trackGrid .tpiece{
   width:78px;height:70px;border-radius:12px;border:3px solid var(--ink);
   background:rgba(18,42,71,.85);box-shadow:0 4px 0 rgba(0,0,0,.45);
@@ -722,6 +729,7 @@ body.touch #hint{display:none}
   <div id="trackPanel" class="hide">
     <div class="pickcard">
       <div class="pickhead" id="trackHead">Build a roller coaster</div>
+      <div id="trackKinds"></div>
       <div id="trackGrid"></div>
       <div id="trackTools"></div>
     </div>
@@ -1382,7 +1390,43 @@ var THEMES=[
       a warm hazy horizon: a bright summer race day. */
    skyTop:0x2b5fa0, skyMid:0x6fa8dc, skyLow:0xb8dcf0, skyHaze:0xeef6e8,
    fog:0xd8e8b4, fogUnder:0x1f5f8a, waterTint:0x1f7fa0,
-   hemiSky:0xe8f6ff, hemiGround:0x86a05c, sunCol:0xfff4cc, sunInt:0.62}
+   hemiSky:0xe8f6ff, hemiGround:0x86a05c, sunCol:0xfff4cc, sunInt:0.62},
+
+  /* Somewhere to put a theme park. Henry wants to build roller coasters, and the
+     thing a coaster wants most is FLAT GROUND and a lot of it: a hillside eats the
+     drops and the supports end up a different length every few blocks. So the
+     ground here barely moves - amplitude three against the meadow's nine - and it
+     is twice as wide, the same bargain the racing circuit makes and for the same
+     reason. A big ride does not fit in sixty-four blocks.
+
+     It is late afternoon at a funfair: rose overhead, coral on the horizon. Every
+     other sky in this game is blue, pale, orange, cyan or purple, and he picks a
+     district by looking at a card - two that look alike are two he cannot tell
+     apart, which the district tests measure in CIE Lab and insist on. */
+  {key:'park', name:'Theme Park', emoji:'🎢',
+   /* Flat, but not dead flat, and the difference matters. At amplitude three the
+      ground was so level that the water percentile had nowhere sensible to land:
+      a hair either way flooded the whole map or none of it, and on some seeds
+      Henry spawned standing in it. And the first attempt at a fix overcorrected
+      the other way: the water ceiling ended up BELOW the lowest ground, so twenty
+      seeds in a row came out with no water at all. Six, over long wavelengths,
+      with a ceiling that actually reaches the land: broad buildable plains and
+      the occasional shallow dip for a boating lake, at a third of the meadow's
+      relief, which is what a coaster wants.
+
+      The water had to come down twice as well. At a fifth it passed every test
+      and came out 63% sand - a beach with 6,100 blocks of sea, as wet as Island
+      Bay. Nothing measured that, because the composition checks name the themes
+      they care about; it took reading the number. A park is a field with a pond
+      in it, so: a fourteenth. */
+   elevBase:5, elevAmp:6, noiseA:38, noiseB:90, ridge:0.08, bump:0.5,
+   waterPct:0.07, waterMin:4, waterMax:8,
+   surface:GRASS, sub:DIRT, deep:STONE, shore:SAND,
+   plant:'oak', plantDens:0.006,
+   world:128,
+   skyTop:0xd14a7e, skyMid:0xf08fae, skyLow:0xfcc9c0, skyHaze:0xfff0e4,
+   fog:0xf59a86, fogUnder:0x7a2f4a, waterTint:0x1fd4a8,
+   hemiSky:0xffe0ec, hemiGround:0x8f7a6a, sunCol:0xffd9c0, sunInt:0.60}
 ];
 function themeByKey(k){
   for(var i=0;i<THEMES.length;i++) if(THEMES[i].key===k) return THEMES[i];
@@ -6024,29 +6068,43 @@ function coasterClear(){
   });
   coasterMeshes.length=0;
 }
-function rcMesh(P,colour){
+function rcMesh(P,colour,opacity){
   if(!P.length) return null;
   var g=new THREE.BufferGeometry();
   g.setAttribute('position',new THREE.Float32BufferAttribute(P,3));
   g.computeVertexNormals();
-  var m=new THREE.Mesh(g,new THREE.MeshLambertMaterial({color:srgb(colour)}));
+  var spec={color:srgb(colour)};
+  if(opacity!==undefined){ spec.transparent=true; spec.opacity=opacity; spec.depthWrite=false; }
+  var m=new THREE.Mesh(g,new THREE.MeshLambertMaterial(spec));
   scene.add(m);
   coasterMeshes.push(m);
   return m;
 }
 /* Rails, spine, sleepers and legs, from a set of frames. */
 function coasterBuild(fr,closed){
-  var rail=[], tie=[], leg=[], i;
+  var rail=[], tie=[], leg=[], wet=[], i;
   var n=fr.length;
   if(!n) return {rails:0,ties:0,legs:0};
-  rcTube(fr,closed,-COASTER_GAUGE/2,0,COASTER_RAIL,COASTER_RAIL,rail);
-  rcTube(fr,closed, COASTER_GAUGE/2,0,COASTER_RAIL,COASTER_RAIL,rail);
-  rcTube(fr,closed,0,-0.30,0.10,0.10,rail);           /* the spine under them */
+  var slide=(trackKind==='slide');
   var ties=0;
-  for(i=0;i<n;i+=COASTER_TIE_EVERY){
-    if(!closed && i+1>=n) break;
-    rcBar(fr[i],0.07,0,-0.15,COASTER_GAUGE/2+0.06,0.055,tie);
-    ties++;
+  if(slide){
+    /* A trough: a wide floor, a wall up each side, and a sheet of water lying in
+       the bottom of it. Swept along exactly the frames the rails would have used,
+       which is why a loop works here too - the water goes round the inside of it
+       the same way the car does. */
+    rcTube(fr,closed,0,-0.20,0.56,0.06,rail);          /* the floor */
+    rcTube(fr,closed,-0.56,0.06,0.06,0.28,rail);       /* left wall */
+    rcTube(fr,closed, 0.56,0.06,0.06,0.28,rail);       /* right wall */
+    rcTube(fr,closed,0,-0.11,0.50,0.035,wet);          /* the water in it */
+  } else {
+    rcTube(fr,closed,-COASTER_GAUGE/2,0,COASTER_RAIL,COASTER_RAIL,rail);
+    rcTube(fr,closed, COASTER_GAUGE/2,0,COASTER_RAIL,COASTER_RAIL,rail);
+    rcTube(fr,closed,0,-0.30,0.10,0.10,rail);           /* the spine under them */
+    for(i=0;i<n;i+=COASTER_TIE_EVERY){
+      if(!closed && i+1>=n) break;
+      rcBar(fr[i],0.07,0,-0.15,COASTER_GAUGE/2+0.06,0.055,tie);
+      ties++;
+    }
   }
   /* A leg every so often, straight down to whatever is underneath. Skipped where
      the track is already near the ground, and where it is upside down - a loop does
@@ -6062,9 +6120,12 @@ function coasterBuild(fr,closed){
     rcPost(f.p.x,gy,f.p.y-0.42,f.p.z,0.11,leg);
     legs++;
   }
-  rcMesh(rail,0xe8532b);                              /* orange-red rails */
-  rcMesh(tie, 0x44505f);                              /* dark steel sleepers */
-  rcMesh(leg, 0x8d97a6);                              /* pale grey legs */
+  rcMesh(rail, slide?0x43c7e8:0xe8532b);   /* blue flume, or orange-red rails */
+  rcMesh(tie,  0x44505f);                  /* dark steel sleepers */
+  rcMesh(leg,  0x8d97a6);                  /* pale grey legs */
+  /* The water lies in the trough and is seen through, so it goes in its own mesh
+     with its own material rather than being another colour of plastic. */
+  if(wet.length) rcMesh(wet, 0x2fa8d8, 0.72);
   return {rails:rail.length/9, ties:ties, legs:legs};
 }
 
@@ -6176,6 +6237,7 @@ function rideOff(){
   ride=null;
   camera.up.set(0,1,0);
   if(rideCar) rideCar.visible=false;
+  if(rideRing) rideRing.visible=false;
   /* Put him down on the ground under wherever he stepped off, not inside the
      rails and not in mid-air above them. */
   if(f){
@@ -6195,26 +6257,45 @@ function updateRide(dt){
   if(!ride||!coaster) return;
   var f=coasterAt(ride.s);
   if(!f){ ride=null; return; }
+  /* Water is draggier than steel wheels and a slide is a gentler thing than a
+     coaster, so the same gravity gets a heavier brake and a lower ceiling. The
+     floor stays: a slide that strands him half way down is as much a dead end as
+     a coaster that does. */
+  var slide=(trackKind==='slide');
   ride.v+=-RIDE_G*f.T.y*dt;
-  ride.v-=ride.v*RIDE_DRAG*dt;
+  ride.v-=ride.v*(slide?RIDE_DRAG*2.6:RIDE_DRAG)*dt;
   if(ride.v<RIDE_MIN) ride.v=RIDE_MIN;
-  if(ride.v>RIDE_MAX) ride.v=RIDE_MAX;
+  var top=slide?RIDE_MAX*0.6:RIDE_MAX;
+  if(ride.v>top) ride.v=top;
   ride.s+=ride.v*dt;
   var span=rideSpan();
   if(!coaster.closed && ride.s>=span-COASTER_STEP*1.5){ rideOff(); return; }
   if(coaster.closed) ride.s=((ride.s%span)+span)%span;
   f=coasterAt(ride.s);
   ride.frame=f;
-  player.x=f.p.x+f.U.x*RIDE_SEAT;
-  player.y=f.p.y+f.U.y*RIDE_SEAT;
-  player.z=f.p.z+f.U.z*RIDE_SEAT;
+  var seat=slide?RIDE_SEAT*0.35:RIDE_SEAT;   /* down in the trough, not on it */
+  player.x=f.p.x+f.U.x*seat;
+  player.y=f.p.y+f.U.y*seat;
+  player.z=f.p.z+f.U.z*seat;
   player.vx=player.vy=player.vz=0;
   player.onGround=true;
 }
 
 /* The car: a little chassis he sits in, turned with the track rather than with the
    world, which is what lets it go round the inside of a loop. */
-var rideCar=null, rideM=new THREE.Matrix4(), rideQ=new THREE.Quaternion();
+var rideCar=null, rideRing=null, rideM=new THREE.Matrix4(), rideQ=new THREE.Quaternion();
+/* A rubber ring, for the slides. Lower than the car and open, so he sits down in
+   the trough rather than up on top of it. */
+function ensureRideRing(){
+  if(rideRing) return;
+  rideRing=new THREE.Mesh(new THREE.TorusGeometry(0.40,0.13,8,16),
+             new THREE.MeshLambertMaterial({color:srgb(0xffd23f)}));
+  rideRing.rotation.x=Math.PI/2;       /* lying flat rather than standing up */
+  var holder=new THREE.Group();
+  holder.add(rideRing);
+  rideRing=holder;
+  scene.add(rideRing);
+}
 function ensureRideCar(){
   if(rideCar) return;
   rideCar=new THREE.Group();
@@ -6237,15 +6318,18 @@ function ensureRideCar(){
 function poseRide(){
   var f=ride.frame;
   if(!f) return;
-  ensureRideCar();
+  var slide=(trackKind==='slide');
+  if(slide) ensureRideRing(); else ensureRideCar();
+  var veh=slide?rideRing:rideCar;
+  if(rideCar) rideCar.visible=!slide;
+  if(rideRing) rideRing.visible=slide;
   var X=rcCross(f.U,f.T);
   rideM.makeBasis(new THREE.Vector3(X.x,X.y,X.z),
                   new THREE.Vector3(f.U.x,f.U.y,f.U.z),
                   new THREE.Vector3(f.T.x,f.T.y,f.T.z));
   rideQ.setFromRotationMatrix(rideM);
-  rideCar.visible=true;
-  rideCar.position.set(f.p.x,f.p.y,f.p.z);
-  rideCar.quaternion.copy(rideQ);
+  veh.position.set(f.p.x,f.p.y,f.p.z);
+  veh.quaternion.copy(rideQ);
   henry.position.set(player.x,player.y,player.z);
   henry.quaternion.copy(rideQ);
   henry.visible=!firstPerson;
@@ -6313,12 +6397,40 @@ var TRACK_PIECES=[
   {key:'hill',     icon:'⌒',  name:'Hill'}
 ];
 var trackPieces=[], trackStart=null;
+/* Coaster or water slide. The SAME pieces either way - the curve, the frames and
+   the ride are identical, and only the cross-section swept along them and the
+   thing he sits in change. That is the whole reason the spline was built as its
+   own thing first: a water park came out of it for the price of a trough and a
+   rubber ring, and he can flip a coaster he already built into a slide and ride
+   it again. */
+/* Coaster or water slide. The same curve, the same frames, the same gravity -
+   only the cross-section, the rider and the brakes differ, so this is one word
+   rather than a second builder. It is part of the saved shape, because a track
+   that came back as the wrong one of the two would be a very odd surprise. */
+var trackKind='coaster';
+function trackSetKind(k){
+  k=(k==='slide')?'slide':'coaster';
+  if(k===trackKind) return false;
+  if(ride) rideOff();
+  trackKind=k;
+  trackRebuild();
+  paintTrackPanel();
+  sfx('place');
+  return true;
+}
 
 /* The control points a list of pieces describes, walked from the start. */
 function coasterPath(pieces,start){
   var P=[], yaw=start.yaw||0, pitch=0;
   var p={x:start.x, y:start.y, z:start.z};
   function here(){ P.push({x:p.x,y:p.y,z:p.z}); }
+  /* Nothing in here may look at the world. The shape has to come from the list of
+     pieces and nothing else, because both screens derive it separately from that
+     same list and a track that consulted the ground would come out differently on
+     each of them. It did, briefly: the ground clamp lived here for an afternoon
+     and the two screens built tracks 63 and 60.9 blocks long from identical
+     lists. Keeping the ground out of the track belongs where the piece is chosen,
+     in `trackAdd`, so the answer is written into the list itself. */
   function fwd(len){
     var ch=Math.cos(pitch);
     p={x:p.x+Math.sin(yaw)*ch*len, y:p.y+Math.sin(pitch)*len, z:p.z+Math.cos(yaw)*ch*len};
@@ -6392,13 +6504,34 @@ function trackBegin(){
   paintTrackPanel();
   return true;
 }
+/* The ground is a floor, not a suggestion. The track is a mesh rather than
+   blocks, so nothing stops it burrowing - and a ride through solid stone is a
+   ride through blackness, which looks broken. So a DOWN that would end up under
+   the ground is written down as a LEVEL instead: the track runs along the ground
+   rather than into it, and the button still does something.
+
+   It is decided here, as the piece goes into the list, and not while the curve is
+   being drawn. The list is what both screens derive their track from, so the
+   moment the drawing consulted the ground the two of them disagreed about the
+   shape - which is exactly what happened when this lived in `coasterPath`. */
+function trackFloor(key){
+  if(key!=='down'||!trackStart) return key;
+  var test=coasterPath(trackPieces.concat([key]),trackStart);
+  var end=test[test.length-1];
+  /* Past the edge of the world there is no column to measure, so the nearest one
+     inside it stands in. Without that, a track that ran off the edge dived to
+     bedrock - which is how the first version of this went wrong. */
+  var gx=Math.max(0,Math.min(WX-1,Math.floor(end.x)));
+  var gz=Math.max(0,Math.min(WZ-1,Math.floor(end.z)));
+  return end.y<surfaceY(gx,gz)+0.9 ? 'flat' : key;
+}
 function trackAdd(key){
   if(!trackStart) trackBegin();
   if(trackPieces.length>=TRACK_MAX){
     toast('That is a very long coaster! Ride it and start another.',2600);
     return false;
   }
-  trackPieces.push(key);
+  trackPieces.push(trackFloor(key));
   trackRebuild();
   sfx('place');
   paintTrackPanel();
@@ -6432,10 +6565,28 @@ function closeTrack(){
 function paintTrackPanel(){
   var grid=document.getElementById('trackGrid');
   if(!grid) return;
+  var slide=(trackKind==='slide');
   var head=document.getElementById('trackHead');
   head.textContent=trackPieces.length
-    ? 'Your coaster - '+trackPieces.length+' piece'+(trackPieces.length===1?'':'s')
-    : 'Build a roller coaster';
+    ? 'Your '+(slide?'water slide':'coaster')+' - '+trackPieces.length+' piece'+(trackPieces.length===1?'':'s')
+    : (slide?'Build a water slide':'Build a roller coaster');
+  /* Which of the two he is building, as two big chips above the pieces. */
+  var kinds=document.getElementById('trackKinds');
+  if(kinds){
+    kinds.textContent='';
+    [{k:'coaster',icon:'🎢',name:'Coaster'},{k:'slide',icon:'🌊',name:'Water slide'}]
+      .forEach(function(o){
+        var d=document.createElement('div');
+        d.className='tkind'+(trackKind===o.k?' on':'');
+        d.dataset.kind=o.k;
+        d.innerHTML='<i>'+o.icon+'</i><span>'+o.name+'</span>';
+        d.addEventListener('pointerdown',function(e){
+          e.preventDefault(); e.stopPropagation();
+          trackSetKind(o.k);
+        });
+        kinds.appendChild(d);
+      });
+  }
   grid.textContent='';
   TRACK_PIECES.forEach(function(pc){
     var d=document.createElement('div');
@@ -6459,7 +6610,7 @@ function paintTrackPanel(){
     return b;
   }
   btn('↩ Undo','',function(){ trackUndo(); });
-  btn('🎢 Ride it','go',function(){
+  btn((slide?'🌊 Slide down it':'🎢 Ride it'),'go',function(){
     closeTrack();
     /* Put him at the station end so pressing it always does something. */
     if(coaster&&coaster.frames.length){
@@ -6488,7 +6639,7 @@ function trackToSave(){
   if(!trackStart||!trackPieces.length) return null;
   return {x:+trackStart.x.toFixed(3), y:+trackStart.y.toFixed(3),
           z:+trackStart.z.toFixed(3), yaw:+trackStart.yaw.toFixed(4),
-          pieces:trackPieces.slice()};
+          kind:trackKind, pieces:trackPieces.slice()};
 }
 /* Never trust the record, whether it came off this device's disk or off a socket:
    only pieces this build knows, only a sane number of them, only finite numbers
@@ -6509,13 +6660,17 @@ function trackSafe(rec){
     v[n[i]]=q;
   }
   if(v.x<-64||v.x>WX+64||v.z<-64||v.z>WZ+64||v.y<-32||v.y>160) return null;
-  return {start:{x:v.x,y:v.y,z:v.z,yaw:v.yaw}, pieces:pieces};
+  /* A record from before water slides existed has no kind, and a coaster is the
+     right thing to call it. Anything unrecognised is a coaster too. */
+  var kind=(rec.kind==='slide')?'slide':'coaster';
+  return {start:{x:v.x,y:v.y,z:v.z,yaw:v.yaw}, kind:kind, pieces:pieces};
 }
 function trackFromSave(rec){
   var safe=trackSafe(rec);
   if(ride) rideOff();
   if(!safe){ trackPieces=[]; trackStart=null; coasterClear(); coaster=null; return false; }
   trackStart=safe.start;
+  trackKind=safe.kind;
   trackPieces=safe.pieces;
   trackRebuild();
   return true;
@@ -7286,6 +7441,7 @@ function poseAndCamera(dt,moving){
     poseRide();
   } else {
   if(rideCar) rideCar.visible=false;
+  if(rideRing) rideRing.visible=false;
   /* Turned back the ordinary way up: riding sets a quaternion, and leaving it set
      would have him walking around leaning at whatever angle he got off at. */
   henry.quaternion.set(0,0,0,1);
@@ -9733,7 +9889,9 @@ var THEME_WORDS={
   island:  {a:['Coral','Sunny','Bright','Little','Happy','Golden','Wild','Quiet'],
             b:['Bay','Island','Lagoon','Shore','Cove','Reef','Harbour','Creek']},
   mushroom:{a:['Misty','Quiet','Sleepy','Cosy','Wild','Little','Mellow','Happy'],
-            b:['Hollow','Grove','Marsh','Forest','Glen','Basin','Cave','Garden']}
+            b:['Hollow','Grove','Marsh','Forest','Glen','Basin','Cave','Garden']},
+  park:    {a:['Sunny','Happy','Golden','Bright','Jolly','Little','Wild','Big'],
+            b:['Park','Fair','Gardens','Pier','Palace','Green','Grove','Spring']}
 };
 function randomDistrictName(themeKey){
   var w=THEME_WORDS[themeKey];
@@ -12546,6 +12704,7 @@ window.__henrycraft={
   /* Building one piece at a time. `trackState` is what he has pressed so far. */
   trackBegin:trackBegin, trackAdd:trackAdd, trackUndo:trackUndo,
   trackClearAll:trackClearAll, openTrack:openTrack, closeTrack:closeTrack,
+  trackSetKind:trackSetKind,
   trackFromSave:trackFromSave, trackToSave:trackToSave,
   trackPath:function(){ return trackStart?coasterPath(trackPieces,trackStart):[]; },
   trackState:function(){
@@ -12554,6 +12713,14 @@ window.__henrycraft={
               yaw:+trackStart.yaw.toFixed(3)}:null,
             open:!document.getElementById('trackPanel').classList.contains('hide'),
             tiles:document.querySelectorAll('#trackGrid .tpiece').length,
+            kind:trackKind,
+            kinds:(function(){
+              var out=[], n=document.querySelectorAll('#trackKinds .tkind');
+              for(var i=0;i<n.length;i++) out.push({kind:n[i].dataset.kind,
+                                                    on:n[i].classList.contains('on')});
+              return out;
+            })(),
+            head:(document.getElementById('trackHead')||{}).textContent||'',
             built:!!coaster};
   },
   rideState:function(){
@@ -12565,6 +12732,8 @@ window.__henrycraft={
             upY:+f.U.y.toFixed(3), pitch:+f.T.y.toFixed(3),
             at:{x:+player.x.toFixed(2), y:+player.y.toFixed(2), z:+player.z.toFixed(2)},
             car:!!(rideCar&&rideCar.visible),
+            ring:!!(rideRing&&rideRing.visible),
+            kind:trackKind,
             shown:!document.getElementById('rideBtn').classList.contains('hide')};
   },
   coasterInfo:function(){
@@ -12577,7 +12746,18 @@ window.__henrycraft={
     return {points:coaster.pts.length, samples:f.length, closed:coaster.closed,
             length:+coaster.length.toFixed(1), low:+lo.toFixed(2), high:+hi.toFixed(2),
             /* Samples whose up points at the ground: the loop, measured. */
-            inverted:inverted, meshes:coasterMeshes.length,
+            inverted:inverted, meshes:coasterMeshes.length, kind:trackKind,
+            /* Whether any of it is drawn see-through: the water in a flume. */
+            watery:coasterMeshes.some(function(m){ return !!(m.material&&m.material.transparent); }),
+            /* These are built from raw vertex arrays rather than indexed, so the
+               count comes off the positions. Asking the index first quietly gave
+               nought for everything. */
+            tris:coasterMeshes.reduce(function(a,m){
+              var g=m.geometry;
+              if(!g) return a;
+              if(g.index) return a+g.index.count/3;
+              var pos=g.attributes&&g.attributes.position;
+              return a+(pos?pos.count/3:0); },0),
             maxBank:+Math.max.apply(null,f.map(function(q){
               return Math.abs(q.bank); })).toFixed(3)};
   },

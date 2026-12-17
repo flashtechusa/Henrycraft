@@ -2704,6 +2704,209 @@ function slope(pts) {
        `${(coast.track.high - coast.track.low).toFixed(1)} tall, ` +
        `${coast.track.inverted} samples upside down`);
 
+  // ---- 6j: the water slide -------------------------------------------------
+  /* The same curve, the same frames, the same gravity - a trough instead of two
+     rails, a rubber ring instead of a car, and heavier brakes because water is
+     not steel wheels. So the thing worth measuring is not that a slide exists,
+     but that choosing one actually changes the ride: a different shape drawn,
+     a different thing to sit in, and a slower trip down the same hill. */
+  console.log('\n6j. a water slide down the same hill');
+  const flume = await page.evaluate(async () => {
+    const H = window.__henrycraft, ids = H.ids, out = {};
+    H.loadSeed(4242);
+    const cx = 32, cz = 44, gy = 16;
+    for (let a = -26; a < 26; a++) for (let b = -26; b < 18; b++) {
+      const x = cx + a, z = cz + b;
+      if (x < 0 || z < 0 || x >= 64 || z >= 64) continue;
+      for (let yy = 0; yy < gy; yy++) H.setBlock(x, yy, z, yy === gy - 1 ? ids.GRASS : ids.STONE);
+      for (let yy = gy; yy < 40; yy++) H.setBlock(x, yy, z, ids.AIR);
+    }
+    H.setFly(false, true);
+    H.movePlayer(cx, gy, cz);
+    H.setYaw(Math.PI);
+    H.trackClearAll();
+    H.openTrack();
+
+    /* The two chips at the top of the panel, pressed the way a finger does it. */
+    const kindChips = () => [...document.querySelectorAll('#trackKinds .tkind')]
+      .map(n => ({kind: n.dataset.kind, on: n.classList.contains('on')}));
+    const tapKind = k => document.querySelector('#trackKinds .tkind[data-kind="' + k + '"]')
+      .dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}));
+    const tap = key => [...document.querySelectorAll('#trackGrid .tpiece')]
+      .find(q => q.dataset.piece === key)
+      .dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}));
+
+    H.trackBegin();
+    out.chipsAtFirst = kindChips();
+    out.headAtFirst = H.trackState().head;
+
+    /* Up the tower and down the far side - the same pieces for both, so the
+       only thing that differs between the two measurements is the kind. */
+    const shape = ['up','up','up','up','flat','down','right','down','down','left','down','flat'];
+    shape.forEach(tap);
+    out.asCoaster = H.coasterInfo();
+
+    tapKind('slide');
+    out.chipsAfter = kindChips();
+    out.headAfter = H.trackState().head;
+    out.keptPieces = H.trackState().pieces.length;
+    out.asSlide = H.coasterInfo();
+    H.closeTrack();
+    return out;
+  });
+  check('the panel offers both, and starts on the coaster',
+        flume.chipsAtFirst.length === 2 &&
+        flume.chipsAtFirst[0].kind === 'coaster' && flume.chipsAtFirst[0].on === true &&
+        flume.chipsAtFirst[1].kind === 'slide' && flume.chipsAtFirst[1].on === false &&
+        /coaster/i.test(flume.headAtFirst),
+        JSON.stringify({chips: flume.chipsAtFirst, head: flume.headAtFirst}));
+  check('tapping the water slide changes what is built, and keeps every piece',
+        flume.chipsAfter[1].on === true && flume.chipsAfter[0].on === false &&
+        /water slide/i.test(flume.headAfter) &&
+        flume.keptPieces === 14 && flume.asSlide.kind === 'slide' &&
+        /* The shape is identical; only what is swept along it differs. */
+        flume.asSlide.length === flume.asCoaster.length &&
+        flume.asSlide.tris !== flume.asCoaster.tris,
+        JSON.stringify({head: flume.headAfter, coaster: flume.asCoaster, slide: flume.asSlide}));
+  check('a slide has water running down it and a coaster does not',
+        flume.asSlide.watery === true && flume.asCoaster.watery === false,
+        JSON.stringify({slide: flume.asSlide.watery, coaster: flume.asCoaster.watery}));
+
+  /* The ride itself, both ways down the same hill.
+
+     The suite's own page sits on the title screen throughout, which is fine for
+     everything driven by a hook - but the ride is driven by the frame loop, and
+     that does not start until Play is pressed. The first version of this measured
+     both rides at exactly the starting speed and believed it: a measurement of
+     nothing at all, reported as a number.
+
+     So this gets a page of its own with Play pressed, rather than pressing Play
+     on the shared one. That was the second attempt, and it broke the section
+     after: with the world really running, five stray coins were earned between
+     writing the wallet down and reading it back, and a passing test for saved
+     coins started failing for a reason that had nothing to do with coins.
+
+     Waited on by state, never by the clock: these pages render at well under a
+     frame a second. */
+  const rideCtx = await browser.newContext({viewport: {width: 900, height: 560}});
+  const ridePage = await rideCtx.newPage();
+  await ridePage.goto(url, {waitUntil: 'load'});
+  await ridePage.waitForFunction(() => window.__henrycraft && window.__henrycraft.ready(),
+                                 null, {timeout: 180000});
+  await ridePage.click('#playBtn');
+  await ridePage.evaluate(() => {
+    const H = window.__henrycraft, ids = H.ids;
+    H.loadSeed(4242);
+    for (let x = 0; x < 64; x++) for (let z = 0; z < 64; z++) {
+      for (let y = 0; y < 16; y++) H.setBlock(x, y, z, y === 15 ? ids.GRASS : ids.STONE);
+      for (let y = 16; y < 40; y++) H.setBlock(x, y, z, ids.AIR);
+    }
+    H.setFly(false, true);
+    H.movePlayer(32, 16, 50);
+    H.setYaw(Math.PI);
+    H.trackClearAll();
+    H.trackBegin();
+    ['up','up','up','up','flat','down','down','right','down','down','left','down']
+      .forEach(k => H.trackAdd(k));
+  });
+  const wet = {};
+  for (const kind of ['coaster', 'slide']) {
+    const got = await ridePage.evaluate(k => {
+      const H = window.__henrycraft;
+      H.rideOff();
+      H.trackSetKind(k);
+      const f = H.coasterAt(0);
+      H.setFly(false, true);
+      H.movePlayer(f.p.x, f.p.y, f.p.z);
+      return H.rideOn();
+    }, kind);
+    /* Far enough along to be past the station and properly moving. */
+    const moved = await ridePage.waitForFunction(() => {
+      const r = window.__henrycraft.rideState();
+      return !r.on || r.s > 6;
+    }, null, {timeout: 120000}).then(() => true, () => false);
+    const seen = await ridePage.evaluate(() => {
+      const r = window.__henrycraft.rideState();
+      return r.on ? {car: r.car, ring: r.ring, kind: r.kind} : null;
+    });
+    /* Then down the hill, keeping the fastest it ever got. */
+    const top = await ridePage.evaluate(async () => {
+      const H = window.__henrycraft;
+      let best = 0;
+      for (let i = 0; i < 400; i++) {
+        await new Promise(r => requestAnimationFrame(() => r()));
+        const r = H.rideState();
+        if (!r.on) break;
+        best = Math.max(best, r.v);
+        if (r.s > 34) break;
+      }
+      H.rideOff();
+      return +best.toFixed(2);
+    });
+    wet[kind] = {got, moved, seen, top};
+  }
+  await rideCtx.close();
+  check('he gets into a car on a coaster and a rubber ring on a slide',
+        wet.coaster.got && wet.slide.got && wet.coaster.moved && wet.slide.moved &&
+        wet.coaster.seen && wet.coaster.seen.car === true && wet.coaster.seen.ring === false &&
+        wet.slide.seen && wet.slide.seen.ring === true && wet.slide.seen.car === false,
+        JSON.stringify(wet));
+  check('and the same hill is a slower trip down on water',
+        /* Both must have genuinely got going first: two stalled rides would tie
+           at the starting speed and look like a pass. */
+        wet.coaster.top > 4 && wet.slide.top > 4 && wet.slide.top < wet.coaster.top,
+        JSON.stringify({coaster: wet.coaster.top, slide: wet.slide.top}));
+  note(`down the same hill: ${wet.coaster.top} on rails, ${wet.slide.top} on water`);
+
+  /* The ground is a floor. The track is a mesh, not blocks, so nothing stops it
+     burrowing - and a ride through solid stone is a ride through blackness. A
+     DOWN pressed at ground level has to level out instead. This is measured on
+     flat, known ground so the number means something. */
+  const dug = await page.evaluate(() => {
+    const H = window.__henrycraft, ids = H.ids;
+    H.loadSeed(4242);
+    for (let x = 0; x < 64; x++) for (let z = 0; z < 64; z++) {
+      for (let y = 0; y < 16; y++) H.setBlock(x, y, z, y === 15 ? ids.GRASS : ids.STONE);
+      for (let y = 16; y < 40; y++) H.setBlock(x, y, z, ids.AIR);
+    }
+    H.setFly(false, true);
+    H.movePlayer(32, 16, 48);
+    H.setYaw(Math.PI);
+    H.trackClearAll(); H.trackBegin();
+    ['down','down','down','down','down','down','down','down'].forEach(k => H.trackAdd(k));
+    const info = H.coasterInfo();
+    H.trackClearAll();
+    return info;
+  });
+  check('pressing DOWN at ground level runs along the ground, it does not burrow',
+        dug.low >= 16, JSON.stringify(dug));
+
+  /* And the kind travels with the rest of it. A record written before water
+     slides existed has no kind at all, and a coaster is the right thing to call
+     one of those - getting this wrong would turn his coaster into a flume
+     overnight, which is exactly the sort of surprise this game should not have. */
+  const kinds = await page.evaluate(() => {
+    const H = window.__henrycraft, out = {};
+    H.trackClearAll(); H.trackBegin(); H.trackSetKind('slide');
+    ['up','down','right'].forEach(k => H.trackAdd(k));
+    const rec = H.trackToSave();
+    out.savedKind = rec.kind;
+    H.trackSetKind('coaster');
+    H.trackFromSave(rec);
+    out.roundTrip = H.trackState().kind;
+    const old = {x: rec.x, y: rec.y, z: rec.z, yaw: rec.yaw, pieces: rec.pieces};
+    H.trackFromSave(old);
+    out.noKind = H.trackState().kind;
+    H.trackFromSave(Object.assign({}, old, {kind: 'jetpack'}));
+    out.junkKind = H.trackState().kind;
+    H.trackClearAll();
+    return out;
+  });
+  check('the kind is saved with the track, and an older record is a coaster',
+        kinds.savedKind === 'slide' && kinds.roundTrip === 'slide' &&
+        kinds.noKind === 'coaster' && kinds.junkKind === 'coaster',
+        JSON.stringify(kinds));
+
   /* ---- 6h: his money is still there tomorrow ------------------------------
      A reload really is the check here. An earlier version asked only whether the
      coins survived a district switch, which they do whether or not they were
