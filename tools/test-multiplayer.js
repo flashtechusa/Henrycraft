@@ -1524,6 +1524,82 @@ function requireNode22() {
       await retire(W1, W2);
     }
 
+
+    /* Henry wants to ride his coaster with his dad on it. A coaster is the fourth
+       thing in this game that lives outside the edits map, and the other three
+       each had to be taught twice - the animals were saved but not shared, so he
+       penned three sheep his dad could not see, and then shared but not saved, so
+       the pen was empty in the morning. This checks both halves at once.
+
+       What crosses the wire is the list of pieces, never the curve: both ends
+       build the same shape from the same list, so two screens cannot disagree
+       about something they each derived the same way. */
+    console.log('\nA coaster they can both ride');
+    {
+      const cC = code();
+      const C1 = await newPlayer('C1');
+      const C2 = await newPlayer('C2');
+      await C1.evaluate(c => {
+        const H = window.__henrycraft;
+        H.loadThemeSeed('meadow', 606);
+        H.movePlayer(30, H.surfaceY(30, 30), 30);
+        H.trackClearAll();
+        H.trackBegin();
+        ['up', 'up', 'loop', 'down', 'right', 'hill'].forEach(k => H.trackAdd(k));
+        H.mp.start(c);
+      }, cC);
+      await waitFor(C1, () => window.__henrycraft.mp.status() === 'sharing');
+      await C2.evaluate(c => window.__henrycraft.mp.join(c), cC);
+      await waitFor(C2, () => window.__henrycraft.mp.status() === 'sharing', null, 30000);
+      /* Waited for by state: the coaster rides in the welcome, and the welcome
+         arrives when it arrives. */
+      const arrived = await waitFor(C2, () =>
+        window.__henrycraft.trackState().pieces.length > 0, null, 30000);
+      const both = await Promise.all([C1, C2].map(pg => pg.evaluate(() => ({
+        pieces: window.__henrycraft.trackState().pieces,
+        built: window.__henrycraft.coasterInfo(),
+      }))));
+      check('a coaster one of them built is standing on the other screen too',
+            arrived && both[1].built &&
+            both[0].pieces.join(',') === both[1].pieces.join(','),
+            JSON.stringify(both.map(b => ({n: b.pieces.length, built: !!b.built}))));
+      /* And the same shape, not merely some shape: the derived track has to match
+         on both, which is the thing that would quietly differ if the curve were
+         sent instead of the recipe. */
+      check('and it is the same shape, derived the same way on both',
+            both[0].built && both[1].built &&
+            Math.abs(both[0].built.length - both[1].built.length) < 0.01 &&
+            both[0].built.inverted === both[1].built.inverted,
+            JSON.stringify(both.map(b => b.built)));
+      /* A piece added now must reach the other screen, not just the ones that
+         rode in on the welcome. */
+      const grew = await C1.evaluate(() => {
+        const H = window.__henrycraft;
+        H.trackAdd('loop');
+        return H.trackState().pieces.length;
+      });
+      const caught = await waitFor(C2, n =>
+        window.__henrycraft.trackState().pieces.length === n, grew, 30000);
+      const after = await C2.evaluate(() => window.__henrycraft.coasterInfo());
+      check('a piece added while they are playing arrives on the other screen',
+            caught && after.inverted > 0,
+            JSON.stringify({wanted: grew, got: after}));
+      /* Both of them get on. They ride their own cars, so riding together needs
+         no new message at all - their positions already travel. */
+      const riding = await Promise.all([C1, C2].map(pg => pg.evaluate(() => {
+        const H = window.__henrycraft;
+        const f = H.coasterAt(0);
+        H.movePlayer(f.p.x, f.p.y, f.p.z);
+        return {on: H.rideOn(), st: H.rideState().on};
+      })));
+      check('and they can both be on it at once',
+            riding.every(r => r.on && r.st), JSON.stringify(riding));
+      await C1.evaluate(() => window.__henrycraft.rideOff());
+      await C2.evaluate(() => window.__henrycraft.rideOff());
+      note(`a ${grew}-piece coaster built on one screen, ridden from both`);
+      await retire(C1, C2);
+    }
+
     /* ---- three things from an evening of real play -------------------------- */
     console.log('\nRejoining, waking up, and codes short enough to read out');
     for (const label of ['S1', 'S2']) {

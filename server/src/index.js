@@ -87,6 +87,26 @@ function safeDistrictName(raw) {
   return /^[A-Z][a-z]{1,11} [A-Z][a-z]{1,11}$/.test(raw) ? raw : null;
 }
 
+/* A roller coaster, as a list of the pieces somebody pressed. Validated the same
+   way everything else here is: only shapes this server knows the names of, a
+   bounded number of them, and finite numbers inside a sane box. Nothing arbitrary
+   is stored and nothing arbitrary is relayed - the words are checked against a
+   list written here, so there is no field in this message a grown-up could type
+   into that a child would read. */
+const TRACK_KEYS = ['straight','up','down','flat','left','right','loop','hill'];
+const TRACK_MAX_PIECES = 120;
+function safeCoaster(c) {
+  if (c === null) return null;
+  if (!c || typeof c !== 'object' || !Array.isArray(c.pieces)) return undefined;
+  const pieces = c.pieces.filter(k => TRACK_KEYS.includes(k)).slice(0, TRACK_MAX_PIECES);
+  if (!pieces.length) return null;
+  for (const k of ['x', 'y', 'z', 'yaw']) {
+    if (!Number.isFinite(c[k])) return undefined;
+  }
+  if (Math.abs(c.x) > 400 || Math.abs(c.z) > 400 || c.y < -64 || c.y > 400) return undefined;
+  return {x: c.x, y: c.y, z: c.z, yaw: c.yaw, pieces};
+}
+
 /* Where the animals are: two lists of [x, y, z, facing], one per animal and one
    per crab, in the order the client's own lists are built. Four numbers and
    nothing else - no names, no text, no ids of any kind, so there is no way to
@@ -187,7 +207,7 @@ export default {
          see under `wrangler dev`, where there is no commit to name. */
       const commit = typeof env.COMMIT === 'string' && env.COMMIT ? env.COMMIT : 'dev';
       return new Response('ok look=1 characters=' + CHARACTER_NAMES.length +
-                          ' portals=1 standings=1 karts=1 reask=1 zoo=1 stock=1 eat=1' +
+                          ' portals=1 standings=1 karts=1 reask=1 zoo=1 stock=1 eat=1 coaster=1' +
                           ' commit=' + commit.slice(0, 40),
                           {headers: {'content-type': 'text/plain'}});
     }
@@ -227,6 +247,11 @@ export class District {
        travel for the same reason the blocks do - one of them stocking a shop that
        the other cannot see is the bug this whole file exists to prevent. */
     this.stock = null;
+    /* The room's roller coaster, as the list of pieces somebody pressed plus the
+       spot they started from - never the curve. Both ends build the same shape
+       from the same list, so two screens cannot end up holding different halves
+       of a track, and the whole thing is a few hundred bytes. */
+    this.coaster = null;
     /* Who was last told they were the keeper, and who has claimed it by picking an
        animal up. Both are plain fields: this object can be evicted between
        messages, and losing either one only costs a repeated announcement or a
@@ -271,18 +296,20 @@ export class District {
     if (this.edits) return;
     await this.ctx.blockConcurrencyWhile(async () => {
       if (this.edits) return;
-      const [meta, edits, portals, zoo, stock] = await Promise.all([
+      const [meta, edits, portals, zoo, stock, coaster] = await Promise.all([
         this.ctx.storage.get('meta'),
         this.ctx.storage.get('edits'),
         this.ctx.storage.get('portals'),
         this.ctx.storage.get('zoo'),
         this.ctx.storage.get('stock'),
+        this.ctx.storage.get('coaster'),
       ]);
       this.meta = meta || null;
       this.edits = new Map(Object.entries(edits || {}));
       this.portals = new Map(Object.entries(portals || {}));
       this.zoo = zoo || null;
       this.stock = new Map(Object.entries(stock || {}));
+      this.coaster = coaster || null;
     });
   }
 
@@ -308,6 +335,8 @@ export class District {
        gone back to wherever the seed first put them. */
     if (this.zoo) await this.ctx.storage.put('zoo', this.zoo);
     await this.ctx.storage.put('stock', Object.fromEntries(this.stock));
+    /* So the ride is still standing for whoever comes back tomorrow. */
+    if (this.coaster) await this.ctx.storage.put('coaster', this.coaster);
   }
 
   async fetch(request) {
@@ -438,6 +467,10 @@ export class District {
            its presence to tell a server that can carry shop stock from one that
            cannot, the same way it does for portals. */
         stock: Object.fromEntries(this.stock),
+        /* The coaster, or null if nobody has built one. Always present, even as
+           null: the client reads whether the field exists at all to tell a server
+           that can carry a coaster from one that cannot. */
+        coaster: this.coaster,
       }));
       this.broadcast({type: 'joined', player: {id, name, colour, look}}, ws);
       /* The joiner may be the first in, and so the keeper. Announced to everyone
@@ -500,6 +533,19 @@ export class District {
     /* Something put on or taken off a shelf. Same shape as an edit, same cap,
        same last-write-wins: it is one more fact about one cell. `item` 0 means
        the shelf is bare. */
+    /* The room's coaster, replaced whole. It is a list of short words, so there
+       is nothing to be gained by sending only what changed - and sending the whole
+       thing is what stops two screens ever holding different halves of a track.
+       Advisory like a move: it is drawn, and remembered for whoever comes next. */
+    if (msg.type === 'coaster') {
+      const c = safeCoaster(msg.coaster);
+      if (c === undefined) return;
+      this.coaster = c;
+      this.schedulePersist();
+      this.broadcast({type: 'coasterSet', coaster: c}, ws);
+      return;
+    }
+
     if (msg.type === 'stock') {
       const x = msg.x, y = msg.y, z = msg.z, item = msg.item;
       if (!Number.isInteger(x) || !Number.isInteger(y) || !Number.isInteger(z)) return;

@@ -2309,8 +2309,9 @@ function slope(pts) {
         shelf.afterSwitch[2] === shelf.wanted[2],
         JSON.stringify(shelf.afterSwitch));
 
-  /* The save is v3 now, and a v2 record is one with bare shelves - which is right,
-     because before today a shelf could not hold anything. */
+  /* The save is v4 now. Each step added a field and each older record is right
+     without it: a v2 has bare shelves, because before that a shelf could not hold
+     anything, and a v3 has no coaster, because before that there were none. */
   const migrate = await page.evaluate(async () => {
     const H = window.__henrycraft;
     const now = H.snapshot();
@@ -2318,11 +2319,14 @@ function slope(pts) {
     const old = JSON.parse(JSON.stringify(now));
     old.v = 2; delete old.stock;
     return {v: now.v, hasStock: typeof now.stock === 'object',
+            /* The coaster field exists at v4, null when nobody has built one. */
+            hasCoasterField: 'coaster' in now,
             oldLoads: H.stockFromSave(old.stock) === undefined,
             afterOld: Object.keys(H.stock()).length};
   });
-  check('the save says v3 and carries what is on the shelves',
-        migrate.v === 3 && migrate.hasStock, JSON.stringify(migrate));
+  check('the save says v4 and carries the shelves and the coaster',
+        migrate.v === 4 && migrate.hasStock && migrate.hasCoasterField,
+        JSON.stringify(migrate));
   check('and a record from before today loads with its shelves bare',
         migrate.afterOld === 0, JSON.stringify(migrate));
 
@@ -2622,6 +2626,84 @@ function slope(pts) {
      here would reset every section after it. */
   const purseBefore = purse.before;
 
+
+  // ---- 6i: building a roller coaster ---------------------------------------
+  /* Henry wants to be a roller coaster designer. What is stored is the list of
+     pieces he pressed, not the curve: undo is popping an array, saving is a short
+     list of words, and syncing is that same list. Everything below measures the
+     derived track rather than the list, because the list agreeing with itself
+     proves nothing - it is the shape it produces that he rides. */
+  console.log('6i. building a roller coaster');
+  const coast = await page.evaluate(async () => {
+    const H = window.__henrycraft, ids = H.ids, out = {};
+    H.loadSeed(4242);
+    const cx = 32, cz = 16, gy = 16;
+    for (let a = -24; a < 26; a++) for (let b = -12; b < 42; b++) {
+      const x = cx + a, z = cz + b;
+      if (x < 0 || z < 0 || x >= 64 || z >= 64) continue;
+      for (let yy = 0; yy < gy; yy++) H.setBlock(x, yy, z, yy === gy - 1 ? ids.GRASS : ids.STONE);
+      for (let yy = gy; yy < 40; yy++) H.setBlock(x, yy, z, ids.AIR);
+    }
+    H.setFly(false, true);
+    H.movePlayer(cx, gy, cz);
+    H.setYaw(Math.PI);
+    H.trackClearAll();
+    out.emptyAtFirst = H.coasterInfo();
+
+    /* Tapped out the way a finger does it, through the panel. */
+    H.openTrack();
+    out.panel = H.trackState();
+    const tap = key => {
+      const t = [...document.querySelectorAll('#trackGrid .tpiece')]
+        .find(q => q.dataset.piece === key);
+      t.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true}));
+    };
+    ['up','up','up','flat','down','down','loop','flat','right','right','hill'].forEach(tap);
+    out.pieces = H.trackState().pieces.length;
+    out.track = H.coasterInfo();
+
+    /* Undo takes exactly one piece off, and the track really gets shorter. */
+    const wasLen = H.coasterInfo().length, wasN = H.trackState().pieces.length;
+    H.trackUndo();
+    out.undo = {n: wasN - H.trackState().pieces.length,
+                shorter: H.coasterInfo().length < wasLen};
+
+    /* A record from a newer game, or a hostile one, cannot put a shape in here
+       that this build does not understand. */
+    H.trackClearAll();
+    out.rejectedJunk = H.trackFromSave({x: 1, y: 1, z: 1, yaw: 0,
+                                        pieces: ['loop-de-loop', 'rm -rf', 7, null]});
+    out.rejectedFar = H.trackFromSave({x: 1e9, y: 1, z: 1, yaw: 0, pieces: ['up']});
+    out.afterJunk = H.coasterInfo();
+    /* But a good one loads, and only the pieces it knows survive. */
+    out.tookGood = H.trackFromSave({x: 20, y: 17, z: 20, yaw: 0,
+                                    pieces: ['up', 'nonsense', 'loop', 'down']});
+    out.loaded = H.trackState().pieces;
+    H.trackClearAll();
+    return out;
+  });
+  check('the panel offers every piece, and starts with no coaster',
+        coast.panel.open && coast.panel.tiles === 8 && coast.emptyAtFirst === null,
+        JSON.stringify({panel: coast.panel, empty: coast.emptyAtFirst}));
+  check('tapping pieces builds a track that climbs and goes upside down',
+        coast.pieces === 13 && coast.track.length > 40 &&
+        coast.track.high - coast.track.low > 6 && coast.track.inverted > 0,
+        JSON.stringify(coast.track));
+  check('undo takes one piece off and the track gets shorter',
+        coast.undo.n === 1 && coast.undo.shorter, JSON.stringify(coast.undo));
+  /* The save and the wire both come through the same door, so this is the check
+     that a shape nobody wrote cannot arrive through either. */
+  check('a record full of nonsense is refused, and leaves no track standing',
+        coast.rejectedJunk === false && coast.rejectedFar === false &&
+        coast.afterJunk === null,
+        JSON.stringify({junk: coast.rejectedJunk, far: coast.rejectedFar}));
+  check('and a good one loads, keeping only the pieces this build knows',
+        coast.tookGood === true && coast.loaded.join(',') === 'up,loop,down',
+        JSON.stringify(coast.loaded));
+  note(`a coaster of ${coast.pieces} pieces: ${coast.track.length} blocks long, ` +
+       `${(coast.track.high - coast.track.low).toFixed(1)} tall, ` +
+       `${coast.track.inverted} samples upside down`);
+
   /* ---- 6h: his money is still there tomorrow ------------------------------
      A reload really is the check here. An earlier version asked only whether the
      coins survived a district switch, which they do whether or not they were
@@ -2642,6 +2724,20 @@ function slope(pts) {
     H.addSnack(H.ids.OREOS); H.addSnack(H.ids.CHEETOS);
     return H.snacks().bag.slice();
   });
+  /* And his coaster. It is the fourth thing in this game that lives outside the
+     edits map, and the other three each had to be taught twice - once to be
+     written down and once to travel. A ride that is gone in the morning is the
+     bug this line exists to catch. */
+  const coasterBefore = await page.evaluate(async () => {
+    const H = window.__henrycraft;
+    H.trackClearAll();
+    H.movePlayer(30, H.surfaceY(30, 30), 30);
+    H.trackBegin();
+    ['up', 'up', 'loop', 'down', 'right'].forEach(k => H.trackAdd(k));
+    await H.saveNow();
+    return {pieces: H.trackState().pieces.slice(),
+            length: H.coasterInfo().length, inverted: H.coasterInfo().inverted};
+  });
   await page.reload({waitUntil: 'load'});
   await page.waitForFunction(() => window.__henrycraft && window.__henrycraft.ready(),
                              {timeout: 150000});
@@ -2650,6 +2746,8 @@ function slope(pts) {
     coins: window.__henrycraft.coins(),
     chip: document.getElementById('coinNum').textContent,
     bag: window.__henrycraft.snacks().bag,
+    coaster: window.__henrycraft.trackState().pieces,
+    built: window.__henrycraft.coasterInfo(),
   }));
   check('the coins he earned are in his pocket after closing the game and opening it',
         tomorrow.coins === purseBefore && tomorrow.chip === String(purseBefore),
@@ -2657,8 +2755,13 @@ function slope(pts) {
   check('and the food he bought is still in his bag',
         tomorrow.bag.join(',') === bagBefore.join(',') && bagBefore.length === 2,
         `had [${bagBefore}], came back to [${tomorrow.bag}]`);
-  note(`${purseBefore} coins and ${bagBefore.length} things in the bag survived a ` +
-       `full page reload`);
+  check('and the roller coaster he built is still standing',
+        tomorrow.coaster.join(',') === coasterBefore.pieces.join(',') &&
+        !!tomorrow.built && tomorrow.built.inverted === coasterBefore.inverted,
+        JSON.stringify({had: coasterBefore, got: {pieces: tomorrow.coaster,
+                                                  built: tomorrow.built}}));
+  note(`${purseBefore} coins, ${bagBefore.length} things in the bag and a ` +
+       `${coasterBefore.pieces.length}-piece coaster survived a full page reload`);
 
 
   // ---- 7: fire never spreads ----------------------------------------------

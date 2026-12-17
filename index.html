@@ -198,11 +198,30 @@ body.touch #blockBtn{
   font-size:10px;font-weight:800;letter-spacing:.04em;
   text-shadow:0 1px 0 #000,0 0 4px #000;pointer-events:none
 }
-#picker,#bagPanel{
+#picker,#bagPanel,#trackPanel{
   position:absolute;inset:0;z-index:20;pointer-events:auto;
   background:rgba(10,28,50,.62);display:flex;align-items:center;justify-content:center
 }
-#picker.hide,#bagPanel.hide{display:none}
+#picker.hide,#bagPanel.hide,#trackPanel.hide{display:none}
+/* The coaster pieces: big, few, and labelled, because he is choosing a SHAPE
+   rather than a block and the picture has to say which. */
+#trackGrid{display:grid;grid-template-columns:repeat(4,78px);gap:9px}
+#trackGrid .tpiece{
+  width:78px;height:70px;border-radius:12px;border:3px solid var(--ink);
+  background:rgba(18,42,71,.85);box-shadow:0 4px 0 rgba(0,0,0,.45);
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;
+  cursor:pointer;color:var(--cream);font-weight:800;font-size:11px;
+}
+#trackGrid .tpiece i{font-style:normal;font-size:26px;line-height:1}
+#trackGrid .tpiece:active{transform:translateY(2px)}
+#trackTools{display:flex;gap:9px;justify-content:center;margin-top:11px;flex-wrap:wrap}
+#trackTools button{
+  pointer-events:auto;border:3px solid var(--ink);border-radius:11px;
+  padding:8px 13px;font-weight:800;font-size:12px;letter-spacing:.04em;cursor:pointer;
+  background:var(--panel);color:var(--cream);box-shadow:0 4px 0 rgba(0,0,0,.4);
+}
+#trackTools button.go{background:var(--grass);color:var(--ink)}
+#trackTools button.warn{background:#c0603f}
 /* Six across: the bag holds twelve, so a full one is two tidy rows on a phone
    held sideways. */
 #bagGrid{display:grid;grid-template-columns:repeat(6,58px);gap:8px}
@@ -671,6 +690,9 @@ body.touch #hint{display:none}
     <button class="chip icon blockbtn hide" id="eatBtn" title="Eat something">😋</button>
     <!-- Only when there is a coaster within reach, or he is on one. -->
     <button class="chip icon blockbtn hide" id="rideBtn" title="Get on the ride">🎢</button>
+    <!-- Building one. Its own button, not a block drawer: a coaster is a shape
+         rather than a block, and it is not made of them. -->
+    <button class="chip icon blockbtn" id="trackBtn" title="Build a roller coaster">🏗️</button>
     <button class="chip icon blockbtn" id="btnView" title="Change view">🎥</button>
     <button class="chip icon blockbtn" id="btnSound" title="Sound">🔊</button>
     <button class="chip icon blockbtn" id="btnMenu" title="Menu">⚙️</button>
@@ -693,6 +715,15 @@ body.touch #hint{display:none}
     <div class="pickcard">
       <div class="pickhead">What would you like to eat?</div>
       <div id="bagGrid"></div>
+    </div>
+  </div>
+  <!-- Building a coaster. Pieces go on the end of the track and the whole thing is
+       redrawn, so he sees what he made rather than a plan of it. -->
+  <div id="trackPanel" class="hide">
+    <div class="pickcard">
+      <div class="pickhead" id="trackHead">Build a roller coaster</div>
+      <div id="trackGrid"></div>
+      <div id="trackTools"></div>
     </div>
   </div>
   <div id="hint">CLICK TO LOOK · W A S D MOVE · SPACE JUMP · CLICK DIG · RIGHT-CLICK BUILD · Q DIG DOWN · E DIG UP · G PICK UP AN ANIMAL · B BASKET · C EAT · F FLY (SPACE UP / SHIFT DOWN)</div>
@@ -6235,12 +6266,259 @@ function poseRide(){
   camera.lookAt(player.x+f.T.x*3.2, player.y+f.T.y*3.2, player.z+f.T.z*3.2);
 }
 function paintRideButton(){
+  var t=document.getElementById('trackBtn');
+  if(t) t.classList.toggle('hide',!!(player.kart||ride));
   var b=document.getElementById('rideBtn');
   if(!b) return;
   var can=ride||rideNear();
   b.classList.toggle('hide',!can);
   b.textContent=ride?'🚶':'🎢';
   b.title=ride?'Get off the ride':'Get on the ride';
+}
+
+/* ---- building one, a piece at a time ----
+
+   What is stored is the LIST OF PIECES HE PRESSED, not the curve. Everything else
+   is derived from it: the control points, the smoothed curve, the mesh. Three
+   things fall out of that and all three matter.
+
+   Undo is popping the last item off an array.
+
+   Saving is a short list of words. A sixty-piece coaster is a few hundred bytes,
+   where the curve it describes is a few thousand samples - and the record has to
+   go in the district save and across the wire to the other screen, which is the
+   one thing this project has got wrong twice before. Something this small and this
+   obviously serialisable is the cheapest defence against a third time.
+
+   And it means the same coaster can be rebuilt anywhere: the pieces are relative
+   to wherever he started, so a favourite ride can be carried to another world.
+
+   The pieces are deliberately coarse - four blocks, thirty degrees, no half
+   measures. He is five. Coarse pieces make shapes that work on the first try; fine
+   ones make a tangle and a cross child. It can be loosened if he outgrows it. */
+var TRACK_LEN=4.2;          /* how far one piece carries the track */
+var TRACK_TURN=0.52;        /* how far Left and Right turn it, in radians (~30) */
+var TRACK_TILT=0.38;        /* how much Up and Down change the slope (~22) */
+var TRACK_TILT_MAX=1.0;     /* and how steep it is ever allowed to get */
+var TRACK_LOOP_R=3.6;
+var TRACK_MAX=120;          /* pieces */
+var TRACK_PIECES=[
+  {key:'straight', icon:'↑',  name:'Straight'},
+  {key:'up',       icon:'↗',  name:'Up'},
+  {key:'down',     icon:'↘',  name:'Down'},
+  {key:'flat',     icon:'➖', name:'Level'},
+  {key:'left',     icon:'↰',  name:'Left'},
+  {key:'right',    icon:'↱',  name:'Right'},
+  {key:'loop',     icon:'⟳',  name:'Loop'},
+  {key:'hill',     icon:'⌒',  name:'Hill'}
+];
+var trackPieces=[], trackStart=null;
+
+/* The control points a list of pieces describes, walked from the start. */
+function coasterPath(pieces,start){
+  var P=[], yaw=start.yaw||0, pitch=0;
+  var p={x:start.x, y:start.y, z:start.z};
+  function here(){ P.push({x:p.x,y:p.y,z:p.z}); }
+  function fwd(len){
+    var ch=Math.cos(pitch);
+    p={x:p.x+Math.sin(yaw)*ch*len, y:p.y+Math.sin(pitch)*len, z:p.z+Math.cos(yaw)*ch*len};
+    here();
+  }
+  here();
+  for(var i=0;i<pieces.length;i++){
+    switch(pieces[i]){
+      case 'straight': fwd(TRACK_LEN); break;
+      case 'up':   pitch=Math.min(TRACK_TILT_MAX,pitch+TRACK_TILT); fwd(TRACK_LEN); break;
+      case 'down': pitch=Math.max(-TRACK_TILT_MAX,pitch-TRACK_TILT); fwd(TRACK_LEN); break;
+      case 'flat': pitch=0; fwd(TRACK_LEN); break;
+      case 'left':  yaw-=TRACK_TURN; fwd(TRACK_LEN); break;
+      case 'right': yaw+=TRACK_TURN; fwd(TRACK_LEN); break;
+      /* Over and down again in one press, which is what he means by a hill. */
+      case 'hill':
+        pitch=0.55; fwd(TRACK_LEN*0.8);
+        pitch=-0.55; fwd(TRACK_LEN*0.8);
+        pitch=0; fwd(TRACK_LEN*0.6);
+        break;
+      /* A circle standing up in the plane the track is already travelling in, with
+         a little forward drift so it comes out past where it went in rather than
+         straight back into itself. Six points round is enough: the spline makes a
+         circle of them. */
+      case 'loop': {
+        var hx=Math.sin(yaw), hz=Math.cos(yaw);
+        var ox=p.x, oy=p.y, oz=p.z, R=TRACK_LOOP_R, drift=3.2;
+        for(var k=1;k<=6;k++){
+          var th=k*Math.PI*2/6, c=1-Math.cos(th), s=Math.sin(th), f=drift*k/6;
+          p={x:ox+hx*(R*s+f), y:oy+R*c, z:oz+hz*(R*s+f)};
+          here();
+        }
+        pitch=0;
+        break;
+      }
+    }
+  }
+  return P;
+}
+/* Rebuild everything from the list. One function, called after every change, so
+   there is no way for what is drawn to drift from what is stored. */
+function trackRebuild(){
+  mpSendTrack();
+  if(!trackStart||!trackPieces.length){ coasterClear(); coaster=null; return null; }
+  return coasterShow(coasterPath(trackPieces,trackStart),false);
+}
+/* The whole coaster, every time it changes. It is a list of short words, so even
+   a sixty-piece ride is a few hundred bytes - small enough that there is no reason
+   to be clever about sending only what moved, and being un-clever here is what
+   stops the two ends ever holding different halves of a track. */
+function mpSendTrack(){
+  if(!mp.wanted||!mp.coasterShared||mp.applying) return;
+  var rec=trackToSave();
+  /* Nothing here, and nothing of ours there to clear: say nothing. Without this
+     every client that joined announced a coaster it did not have, which made the
+     room write it down and tell everybody else about it - a message, a storage
+     write and a broadcast per join, to convey nothing at all. */
+  if(!rec && !mp.coasterSent) return;
+  mp.coasterSent=!!rec;
+  mpSend({type:'coaster', coaster:rec});
+}
+function trackBegin(){
+  /* Starts where he stands, pointing where he looks, a step in front so the
+     station is not built through his feet. */
+  var fx=-Math.sin(yaw), fz=-Math.cos(yaw);
+  trackStart={x:player.x+fx*1.5, y:player.y+0.6, z:player.z+fz*1.5,
+              yaw:Math.atan2(fx,fz)};
+  trackPieces=['straight','straight'];
+  trackRebuild();
+  sfx('place');
+  paintTrackPanel();
+  return true;
+}
+function trackAdd(key){
+  if(!trackStart) trackBegin();
+  if(trackPieces.length>=TRACK_MAX){
+    toast('That is a very long coaster! Ride it and start another.',2600);
+    return false;
+  }
+  trackPieces.push(key);
+  trackRebuild();
+  sfx('place');
+  paintTrackPanel();
+  return true;
+}
+function trackUndo(){
+  if(!trackPieces.length) return false;
+  trackPieces.pop();
+  trackRebuild();
+  sfx('dig');
+  paintTrackPanel();
+  return true;
+}
+function trackClearAll(){
+  trackPieces=[]; trackStart=null;
+  coasterClear(); coaster=null;
+  if(ride) rideOff();
+  paintTrackPanel();
+  return true;
+}
+function openTrack(){
+  if(player.kart||ride) return false;
+  paintTrackPanel();
+  document.getElementById('trackPanel').classList.remove('hide');
+  return true;
+}
+function closeTrack(){
+  var p=document.getElementById('trackPanel');
+  if(p) p.classList.add('hide');
+}
+function paintTrackPanel(){
+  var grid=document.getElementById('trackGrid');
+  if(!grid) return;
+  var head=document.getElementById('trackHead');
+  head.textContent=trackPieces.length
+    ? 'Your coaster - '+trackPieces.length+' piece'+(trackPieces.length===1?'':'s')
+    : 'Build a roller coaster';
+  grid.textContent='';
+  TRACK_PIECES.forEach(function(pc){
+    var d=document.createElement('div');
+    d.className='tpiece';
+    d.dataset.piece=pc.key;
+    d.innerHTML='<i>'+pc.icon+'</i><span>'+pc.name+'</span>';
+    d.addEventListener('pointerdown',function(e){
+      e.preventDefault(); e.stopPropagation();
+      trackAdd(pc.key);
+    });
+    grid.appendChild(d);
+  });
+  var tools=document.getElementById('trackTools');
+  tools.textContent='';
+  function btn(label,cls,fn){
+    var b=document.createElement('button');
+    b.textContent=label;
+    if(cls) b.className=cls;
+    b.addEventListener('click',function(e){ e.stopPropagation(); fn(); });
+    tools.appendChild(b);
+    return b;
+  }
+  btn('↩ Undo','',function(){ trackUndo(); });
+  btn('🎢 Ride it','go',function(){
+    closeTrack();
+    /* Put him at the station end so pressing it always does something. */
+    if(coaster&&coaster.frames.length){
+      var f=coaster.frames[0];
+      player.x=f.p.x; player.y=f.p.y; player.z=f.p.z;
+    }
+    if(!rideOn()) toast('Build a bit more track first!',2200);
+  });
+  btn('🗑 Start again','warn',function(){ trackClearAll(); });
+  btn('Done','',function(){ closeTrack(); });
+}
+
+/* ---- saving it, and sending it to the other screen ----
+
+   A coaster is the fourth thing in this game that lives outside the `edits` map,
+   and the other three all had to be taught twice: once to be written down, once to
+   travel. The animals were saved but not shared, so Henry penned three sheep that
+   his dad could not see; then they were shared but not saved, so the pen was empty
+   in the morning. The shelves were written knowing that. This is written knowing it
+   too, which is why the list of pieces is as small as it is.
+
+   What crosses the wire is the list of words and a start point, never the curve.
+   Both ends build the same track from it, so two screens cannot disagree about a
+   shape they both derived the same way. */
+function trackToSave(){
+  if(!trackStart||!trackPieces.length) return null;
+  return {x:+trackStart.x.toFixed(3), y:+trackStart.y.toFixed(3),
+          z:+trackStart.z.toFixed(3), yaw:+trackStart.yaw.toFixed(4),
+          pieces:trackPieces.slice()};
+}
+/* Never trust the record, whether it came off this device's disk or off a socket:
+   only pieces this build knows, only a sane number of them, only finite numbers
+   inside the world. A record written by a newer game cannot put a shape in here
+   that this one does not understand, and nothing arriving from the room can make
+   the track wander off to the horizon. */
+function trackSafe(rec){
+  if(!rec||typeof rec!=='object') return null;
+  if(!Array.isArray(rec.pieces)||!rec.pieces.length) return null;
+  var known={}, i;
+  for(i=0;i<TRACK_PIECES.length;i++) known[TRACK_PIECES[i].key]=1;
+  var pieces=rec.pieces.filter(function(k){ return known[k]===1; }).slice(0,TRACK_MAX);
+  if(!pieces.length) return null;
+  var n=['x','y','z','yaw'], v={};
+  for(i=0;i<4;i++){
+    var q=rec[n[i]];
+    if(!Number.isFinite(q)) return null;
+    v[n[i]]=q;
+  }
+  if(v.x<-64||v.x>WX+64||v.z<-64||v.z>WZ+64||v.y<-32||v.y>160) return null;
+  return {start:{x:v.x,y:v.y,z:v.z,yaw:v.yaw}, pieces:pieces};
+}
+function trackFromSave(rec){
+  var safe=trackSafe(rec);
+  if(ride) rideOff();
+  if(!safe){ trackPieces=[]; trackStart=null; coasterClear(); coaster=null; return false; }
+  trackStart=safe.start;
+  trackPieces=safe.pieces;
+  trackRebuild();
+  return true;
 }
 
 /* ---------------- sitting down ----------------
@@ -8142,6 +8420,7 @@ window.addEventListener('keydown',function(e){
      eating to it would have flipped the camera every time he took a bite. */
   if(e.code==='KeyC' && playing) doEat();
   if(e.code==='KeyR' && playing) toggleRide();   /* R for ride */
+  if(e.code==='KeyT' && playing) openTrack();    /* T for track */
   if(e.code==='KeyV') setView(!firstPerson);
   if(e.code==='KeyM') setMuted(!muted);
   var digits={Digit1:0,Digit2:1,Digit3:2,Digit4:3,Digit5:4,Digit6:5,Digit7:6,Digit8:7,Digit9:8,Digit0:9};
@@ -8312,6 +8591,10 @@ el('holdBtn').addEventListener('click',function(){ toggleCarry(); });
 el('shopBtn').addEventListener('click',function(){ doShopAction(); });
 el('eatBtn').addEventListener('click',function(){ doEat(); });
 el('rideBtn').addEventListener('click',function(){ toggleRide(); });
+el('trackBtn').addEventListener('click',function(){ openTrack(); });
+el('trackPanel').addEventListener('pointerdown',function(e){
+  if(e.target.id==='trackPanel') closeTrack();
+});
 /* The bag opens what is in it; 😋 takes another bite of whatever he already has in
    his hand, which is how a packet gets finished without opening the bag three times. */
 el('bagChip').addEventListener('click',function(){ if(!player.kart) openBag(); });
@@ -9640,7 +9923,10 @@ function snapshot(){
     /* 2 adds portals; v1 records simply have none. 3 adds what is on the shelves,
        and the migration from 2 is that there is none - which is exactly right,
        because before today a shelf could not hold anything. */
-    v:3,
+    /* 4 adds the roller coaster. A v3 record simply has none, which is right:
+       before today there were no coasters to have. */
+    v:4,
+    coaster:trackToSave(),
     stock:stockToSave(),
     portals:portalsToSave(),
     /* Frames that used to be portals, so a broken one can be lit again and still lead
@@ -9738,6 +10024,9 @@ function enterDistrict(rec){
   player.basket=(Array.isArray(rec.basket)?rec.basket:[])
     .filter(function(id){ return isGoods(id); }).slice(0,BASKET_MAX);
   paintBasket();
+  /* And his coaster. Absent from every record written before today, which reads
+     as "no coaster", which is exactly what those worlds had. */
+  trackFromSave(rec.coaster);
   recountFire();
   if(rec.p && rec.p.length>=3){
     player.x=rec.p[0]; player.y=rec.p[1]; player.z=rec.p[2]; yaw=rec.p[3]||0;
@@ -10153,7 +10442,7 @@ var mp={wanted:false, ws:null, code:null, me:null, players:{}, status:'off',
            What is on a shelf is part of the world, so it has to travel like the
            rest of the world or one of them ends up shopping in an empty shop.
            `stockShared` is whether the room can carry it at all. */
-        stockQueue:[], stockShared:false,
+        stockQueue:[], stockShared:false, coasterShared:false, coasterSent:false,
         /* Set by a bite and cleared by the next move message, so the others see him
            eating. A flag on a move rather than a message of its own, exactly like
            the kart flag - and like that one, an older Worker drops it harmlessly. */
@@ -10335,6 +10624,7 @@ function mpStop(quiet){
      never goes away, which is the mistake the stale flag made the first time round. */
   mp.outside=0;
   mp.askedPortals=0; mp.latePortals=0;
+  mp.coasterShared=false; mp.coasterSent=false;
   if(mp.portalAsk){ clearTimeout(mp.portalAsk); mp.portalAsk=null; }
   mp.offerTries=0; mp.reoffers=0;
   if(mp.offerTimer){ clearTimeout(mp.offerTimer); mp.offerTimer=null; }
@@ -10574,6 +10864,15 @@ function mpMessage(raw){
   if(m.type==='zoo'){ mp.zooIn++; if(!mpZooMine()) zooApply(m); return; }
   if(m.type==='edited'){ mpRemoteEdit(m); return; }
   if(m.type==='stocked'){ mpRemoteStock(m); return; }
+  /* Somebody else's coaster. Rebuilt from their list of pieces, never from a
+     curve: both ends derive the same shape the same way, so they cannot disagree
+     about it. `applying` keeps it from being sent straight back out again. */
+  if(m.type==='coasterSet'){
+    mp.applying=true;
+    trackFromSave(m.coaster);
+    mp.applying=false;
+    return;
+  }
   if(m.type==='portal'){ mpPortalIn(m.portal); return; }
   if(m.type==='portalOut'){ mpPortalOut(m.key); return; }
   /* Everything else is dropped. Nothing unrecognised is echoed, stored or shown,
@@ -10605,6 +10904,11 @@ function mpWelcome(w){
      send the field, and then everybody keeps their own - which is what happened
      before today rather than something worse. */
   mp.stockShared=(w.stock!==undefined);
+  /* Whether the room can carry a roller coaster. An older Worker does not send
+     the field, and then each device keeps its own - which is no worse than it was
+     before coasters existed. */
+  mp.coasterShared=(w.coaster!==undefined);
+  if(w.coaster) trackFromSave(w.coaster);
   mpClearPlayers();
   (w.players||[]).forEach(mpAddPlayer);
   mp.ever=true;
@@ -10716,6 +11020,8 @@ function mpUploadEverything(){
     mpQueueEdit(+p[0],+p[1],+p[2],edits[k]);
     n++;
   }
+  /* And the coaster, or the room gets his park with no ride in it. */
+  mpSendTrack();
   /* The shelves too, or the room gets his shop with nothing on it. */
   for(k in stock){
     p=k.split(',');
@@ -12237,6 +12543,19 @@ window.__henrycraft={
      built; `coasterInfo` is what is standing there now. */
   coasterDemo:coasterDemo, coasterShow:coasterShow, coasterClear:coasterClear,
   rideOn:rideOn, rideOff:rideOff, toggleRide:toggleRide, coasterAt:coasterAt,
+  /* Building one piece at a time. `trackState` is what he has pressed so far. */
+  trackBegin:trackBegin, trackAdd:trackAdd, trackUndo:trackUndo,
+  trackClearAll:trackClearAll, openTrack:openTrack, closeTrack:closeTrack,
+  trackFromSave:trackFromSave, trackToSave:trackToSave,
+  trackPath:function(){ return trackStart?coasterPath(trackPieces,trackStart):[]; },
+  trackState:function(){
+    return {pieces:trackPieces.slice(), start:trackStart?{x:+trackStart.x.toFixed(2),
+              y:+trackStart.y.toFixed(2), z:+trackStart.z.toFixed(2),
+              yaw:+trackStart.yaw.toFixed(3)}:null,
+            open:!document.getElementById('trackPanel').classList.contains('hide'),
+            tiles:document.querySelectorAll('#trackGrid .tpiece').length,
+            built:!!coaster};
+  },
   rideState:function(){
     if(!ride) return {on:false, shown:!document.getElementById('rideBtn').classList.contains('hide')};
     var f=ride.frame;
