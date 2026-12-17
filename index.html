@@ -669,6 +669,8 @@ body.touch #hint{display:none}
     <button class="chip icon blockbtn hide" id="shopBtn" title="Put it in the basket">🛒</button>
     <!-- Only when there is something in his bag to eat. -->
     <button class="chip icon blockbtn hide" id="eatBtn" title="Eat something">😋</button>
+    <!-- Only when there is a coaster within reach, or he is on one. -->
+    <button class="chip icon blockbtn hide" id="rideBtn" title="Get on the ride">🎢</button>
     <button class="chip icon blockbtn" id="btnView" title="Change view">🎥</button>
     <button class="chip icon blockbtn" id="btnSound" title="Sound">🔊</button>
     <button class="chip icon blockbtn" id="btnMenu" title="Menu">⚙️</button>
@@ -6079,6 +6081,168 @@ function coasterDemo(cx,cz,gy){
   return coasterShow(P,true);
 }
 
+/* ---- riding it ----
+
+   Gravity along the track and nothing else: climbing costs speed, dropping gives
+   it back, and a little drag so a circuit settles instead of winding itself up for
+   ever. That one line is the whole difference between a shape and a ride.
+
+   With one rule on top of it. The car never stalls. Being stuck half way up a hill
+   with no way off is a fail state, and this game has not got any - so the chain is
+   always on underneath, and the worst a badly judged hill can do is make the car
+   crawl over the top instead of flying over it. He can build something hopeless and
+   it will still bring him home. */
+var RIDE_G=11.0;         /* how hard the slope pulls */
+var RIDE_DRAG=0.14;
+var RIDE_MIN=2.6;        /* the chain: it is never slower than this */
+var RIDE_MAX=24;
+var RIDE_SEAT=0.46;      /* how far above the rails he sits */
+var ride=null;
+
+function rideSpan(){ return coaster?coaster.frames.length*COASTER_STEP:0; }
+/* The frame at a distance along the track, with the gap between two samples filled
+   in, so the car glides rather than clicking from one to the next. */
+function coasterAt(s){
+  if(!coaster||!coaster.frames.length) return null;
+  var fr=coaster.frames, n=fr.length, span=n*COASTER_STEP;
+  if(coaster.closed) s=((s%span)+span)%span;
+  else s=Math.max(0,Math.min(span-COASTER_STEP*1.01,s));
+  var t=s/COASTER_STEP, i=Math.floor(t), f=t-i;
+  var a=fr[i%n], b=fr[(i+1)%n];
+  function mix(u,v){ return rcNorm(rcV(u.x+(v.x-u.x)*f, u.y+(v.y-u.y)*f, u.z+(v.z-u.z)*f)); }
+  var T=mix(a.T,b.T), U=mix(a.U,b.U);
+  /* Square them up again: two normalised directions mixed are not quite at right
+     angles any more, and the car would lean a hair off the track. */
+  U=rcNorm(rcSub(U,rcScale(T,rcDot(U,T))));
+  return {p:rcV(a.p.x+(b.p.x-a.p.x)*f, a.p.y+(b.p.y-a.p.y)*f, a.p.z+(b.p.z-a.p.z)*f),
+          T:T, U:U, N:rcCross(U,T)};
+}
+/* Standing close enough to climb on? The nearest sample within arm's reach. */
+function rideNear(){
+  if(!coaster||player.kart||player.carry||ride) return null;
+  var fr=coaster.frames, best=-1, bd=3.0*3.0, i;
+  for(i=0;i<fr.length;i++){
+    var dx=fr[i].p.x-player.x, dy=fr[i].p.y-(player.y+0.9), dz=fr[i].p.z-player.z;
+    var d=dx*dx+dy*dy+dz*dz;
+    if(d<bd){ bd=d; best=i; }
+  }
+  return best<0?null:{i:best, s:best*COASTER_STEP};
+}
+function rideOn(){
+  var near=rideNear();
+  if(!near) return false;
+  if(player.seat) standUp();
+  if(player.fly) setFly(false,true);
+  ride={s:near.s, v:RIDE_MIN, frame:coasterAt(near.s)};
+  sfx('place');
+  toast('🎢 Hold on!',1800);
+  paintRideButton();
+  return true;
+}
+function rideOff(){
+  if(!ride) return false;
+  var f=ride.frame;
+  ride=null;
+  camera.up.set(0,1,0);
+  if(rideCar) rideCar.visible=false;
+  /* Put him down on the ground under wherever he stepped off, not inside the
+     rails and not in mid-air above them. */
+  if(f){
+    var gx=Math.floor(f.p.x), gz=Math.floor(f.p.z);
+    if(gx>=0&&gz>=0&&gx<WX&&gz<WZ){
+      player.x=gx+0.5; player.z=gz+0.5; player.y=surfaceY(gx,gz);
+    }
+    player.vx=player.vy=player.vz=0;
+  }
+  sfx('step');
+  toast('🚶 Off the ride',1400);
+  paintRideButton();
+  return true;
+}
+function toggleRide(){ return ride?rideOff():rideOn(); }
+function updateRide(dt){
+  if(!ride||!coaster) return;
+  var f=coasterAt(ride.s);
+  if(!f){ ride=null; return; }
+  ride.v+=-RIDE_G*f.T.y*dt;
+  ride.v-=ride.v*RIDE_DRAG*dt;
+  if(ride.v<RIDE_MIN) ride.v=RIDE_MIN;
+  if(ride.v>RIDE_MAX) ride.v=RIDE_MAX;
+  ride.s+=ride.v*dt;
+  var span=rideSpan();
+  if(!coaster.closed && ride.s>=span-COASTER_STEP*1.5){ rideOff(); return; }
+  if(coaster.closed) ride.s=((ride.s%span)+span)%span;
+  f=coasterAt(ride.s);
+  ride.frame=f;
+  player.x=f.p.x+f.U.x*RIDE_SEAT;
+  player.y=f.p.y+f.U.y*RIDE_SEAT;
+  player.z=f.p.z+f.U.z*RIDE_SEAT;
+  player.vx=player.vy=player.vz=0;
+  player.onGround=true;
+}
+
+/* The car: a little chassis he sits in, turned with the track rather than with the
+   world, which is what lets it go round the inside of a loop. */
+var rideCar=null, rideM=new THREE.Matrix4(), rideQ=new THREE.Quaternion();
+function ensureRideCar(){
+  if(rideCar) return;
+  rideCar=new THREE.Group();
+  function box(w,h,d,col,x,y,z){
+    var m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),
+            new THREE.MeshLambertMaterial({color:srgb(col)}));
+    m.position.set(x,y,z);
+    rideCar.add(m);
+  }
+  box(0.80,0.34,1.30,0xffcf3d, 0, 0.20, 0);       /* body */
+  box(0.72,0.40,0.16,0xe8532b, 0, 0.46,-0.58);    /* back rest */
+  box(0.84,0.14,0.26,0x2f3b4a, 0, 0.12, 0.62);    /* nose */
+  box(0.88,0.10,0.90,0x2f3b4a, 0, 0.02, 0);       /* the bit on the rails */
+  scene.add(rideCar);
+}
+/* Where he and the car are drawn, and where the camera sits, while he is on it.
+   Everything here is built from the track's own frame: the world's up never comes
+   into it, which is the only way the picture stays the right way up through a loop
+   instead of snapping over as he passes the top. */
+function poseRide(){
+  var f=ride.frame;
+  if(!f) return;
+  ensureRideCar();
+  var X=rcCross(f.U,f.T);
+  rideM.makeBasis(new THREE.Vector3(X.x,X.y,X.z),
+                  new THREE.Vector3(f.U.x,f.U.y,f.U.z),
+                  new THREE.Vector3(f.T.x,f.T.y,f.T.z));
+  rideQ.setFromRotationMatrix(rideM);
+  rideCar.visible=true;
+  rideCar.position.set(f.p.x,f.p.y,f.p.z);
+  rideCar.quaternion.copy(rideQ);
+  henry.position.set(player.x,player.y,player.z);
+  henry.quaternion.copy(rideQ);
+  henry.visible=!firstPerson;
+  hParts.armL.rotation.z=0; hParts.armR.rotation.z=0;
+  hParts.armL.rotation.x=-1.35; hParts.armR.rotation.x=-1.35;
+  hParts.legL.rotation.x=-1.30; hParts.legR.rotation.x=-1.30;
+  hParts.head.rotation.x=0;
+  camera.up.set(f.U.x,f.U.y,f.U.z);
+  var ex,ey,ez;
+  if(firstPerson){
+    ex=player.x+f.U.x*0.58; ey=player.y+f.U.y*0.58; ez=player.z+f.U.z*0.58;
+  } else {
+    ex=player.x-f.T.x*4.4+f.U.x*1.6;
+    ey=player.y-f.T.y*4.4+f.U.y*1.6;
+    ez=player.z-f.T.z*4.4+f.U.z*1.6;
+  }
+  camera.position.set(ex,ey,ez);
+  camera.lookAt(player.x+f.T.x*3.2, player.y+f.T.y*3.2, player.z+f.T.z*3.2);
+}
+function paintRideButton(){
+  var b=document.getElementById('rideBtn');
+  if(!b) return;
+  var can=ride||rideNear();
+  b.classList.toggle('hide',!can);
+  b.textContent=ride?'🚶':'🎢';
+  b.title=ride?'Get off the ride':'Get on the ride';
+}
+
 /* ---------------- sitting down ----------------
    He asked to be able to sit at a table and on the toilet. A seat is a piece of
    furniture with a `seatY` - how far up its own block the seat is - and sitting is
@@ -6370,7 +6534,7 @@ function registerNear(){
    something up, so walking to the till with a full basket and pressing does what
    he came to do rather than adding the bag of apples on the counter to it. */
 function shopAction(){
-  if(ringing) return null;
+  if(ringing||ride) return null;
   if(player.basket.length && registerNear()) return 'ring';
   if(player.basket.length>=BASKET_MAX) return 'full';
   return goodsNear()?'take':null;
@@ -6507,7 +6671,7 @@ function addSnack(id){
   paintSnacks(); paintEatButton(); updateHeldSnack(); saveWallet();
   return true;
 }
-function canEat(){ return !player.kart && !player.carry && player.snacks.length>0; }
+function canEat(){ return !player.kart && !player.carry && !ride && player.snacks.length>0; }
 /* One bite. The packet shrinks, crumbs come off it in its own colour, and on the
    third one it is gone and he is told so. */
 function takeBite(){
@@ -6682,6 +6846,14 @@ function paintCarryButton(){
 }
 
 function updatePlayer(dt){
+  /* On the coaster. Like sitting down, it skips the walking, the gravity and the
+     collision - the car puts him where he is, and physics would drag him off it -
+     but not the posing and the camera. */
+  if(ride){
+    updateRide(dt);
+    poseAndCamera(dt,0);
+    return;
+  }
   /* Sitting still. The stick is the way out, so any real push on it stands him up
      and this frame carries on as an ordinary walking frame. */
   if(player.seat){
@@ -6832,6 +7004,15 @@ function updatePlayer(dt){
 function poseAndCamera(dt,moving){
   player.walk+=moving*dt*2.3;
 
+  if(ride&&ride.frame){
+    poseRide();
+  } else {
+  if(rideCar) rideCar.visible=false;
+  /* Turned back the ordinary way up: riding sets a quaternion, and leaving it set
+     would have him walking around leaning at whatever angle he got off at. */
+  henry.quaternion.set(0,0,0,1);
+  camera.up.set(0,1,0);
+
   /* Henry's body + limb animation */
   henry.position.set(player.x,player.y,player.z);
   henry.rotation.y=yaw+Math.PI;
@@ -6886,6 +7067,7 @@ function poseAndCamera(dt,moving){
       henry.visible=!firstPerson;
     }
   }
+  }
 
   var uw=eyeInWater();
   scene.fog.color.copy(srgb(uw?theme.fogUnder:theme.fog));
@@ -6928,7 +7110,7 @@ function groundAhead(){
    Gated here and in buildTarget rather than inside rayHit, because these two are the
    "what would I act on" questions - so the highlight, the ghost, digging, building and
    lighting a portal all stop together, from one answer. */
-function canBuild(){ return !player.kart; }
+function canBuild(){ return !player.kart && !ride; }
 function aim(){ return canBuild() ? (rayHit()||groundAhead()) : null; }
 /* Is this something a new block simply goes into, rather than beside? Water always
    was. A rug is the other one: it is a sixteenth of a block lying on the floor, and
@@ -7959,6 +8141,7 @@ window.addEventListener('keydown',function(e){
   /* C for chomp. V was the obvious one and is taken - it swaps the view, and binding
      eating to it would have flipped the camera every time he took a bite. */
   if(e.code==='KeyC' && playing) doEat();
+  if(e.code==='KeyR' && playing) toggleRide();   /* R for ride */
   if(e.code==='KeyV') setView(!firstPerson);
   if(e.code==='KeyM') setMuted(!muted);
   var digits={Digit1:0,Digit2:1,Digit3:2,Digit4:3,Digit5:4,Digit6:5,Digit7:6,Digit8:7,Digit9:8,Digit0:9};
@@ -8128,6 +8311,7 @@ el('sitBtn').addEventListener('click',function(){ toggleSit(); });
 el('holdBtn').addEventListener('click',function(){ toggleCarry(); });
 el('shopBtn').addEventListener('click',function(){ doShopAction(); });
 el('eatBtn').addEventListener('click',function(){ doEat(); });
+el('rideBtn').addEventListener('click',function(){ toggleRide(); });
 /* The bag opens what is in it; 😋 takes another bite of whatever he already has in
    his hand, which is how a packet gets finished without opening the bag three times. */
 el('bagChip').addEventListener('click',function(){ if(!player.kart) openBag(); });
@@ -11636,6 +11820,8 @@ function frame(){
          standing - but is painted here so it answers to getting into a kart or
          picking up a guinea pig without either of those having to know about food. */
       paintEatButton();
+      /* And the ride chip, which appears when he walks up to a coaster. */
+      paintRideButton();
       updateHeldSnack();
       if(digHeld){ digTime+=dt; if(digTime>0.23){ digTime=0; dig(); } }
       if(buildHeld){ buildTime+=dt; if(buildTime>0.23){ buildTime=0; build(); } }
@@ -12050,6 +12236,18 @@ window.__henrycraft={
   /* Roller coasters. `coasterDemo` stands one in the world and reports what it
      built; `coasterInfo` is what is standing there now. */
   coasterDemo:coasterDemo, coasterShow:coasterShow, coasterClear:coasterClear,
+  rideOn:rideOn, rideOff:rideOff, toggleRide:toggleRide, coasterAt:coasterAt,
+  rideState:function(){
+    if(!ride) return {on:false, shown:!document.getElementById('rideBtn').classList.contains('hide')};
+    var f=ride.frame;
+    return {on:true, s:+ride.s.toFixed(2), v:+ride.v.toFixed(2),
+            /* Which way is up for the rider, as the track sees it. Below zero is
+               upside down, which is the whole point of a loop. */
+            upY:+f.U.y.toFixed(3), pitch:+f.T.y.toFixed(3),
+            at:{x:+player.x.toFixed(2), y:+player.y.toFixed(2), z:+player.z.toFixed(2)},
+            car:!!(rideCar&&rideCar.visible),
+            shown:!document.getElementById('rideBtn').classList.contains('hide')};
+  },
   coasterInfo:function(){
     if(!coaster) return null;
     var f=coaster.frames, i, lo=1e9, hi=-1e9, inverted=0;
