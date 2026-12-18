@@ -141,8 +141,12 @@ for themselves, so a tap still places a block on the ground ahead exactly as bef
 is only about what is drawn &mdash; a tidy-up that quietly stopped BUILD working would be
 far worse than the thing it tidied. There is a check for precisely that.
 
-The white cross stays. It is the mark you use to *get* on target, so one that disappeared
-whenever you were off target could not be aimed with at all.
+**The white cross goes with them.** I argued for keeping it &mdash; it is the mark you use
+to *get* on target, so one that disappears whenever you are off target is harder to aim
+with. He wanted both gone, and he is the one watching a five-year-old play: the three
+marks now arrive together the moment there is something under the cross, and leave
+together when there is not. The cross is hidden by its own class rather than by the
+driving one, so the two reasons for it to go stay independent.
 
 **Driving is not building.** From the driving seat the wireframe box that shows where a
 block would go is gone, and so are the block picker, the keyboard crib, and on a tablet **all

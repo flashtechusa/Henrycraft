@@ -651,15 +651,15 @@ function note(l) { notes.push(l); console.log(`        ${l}`); }
     });
     check('on foot, pointing at the road, the cursor is there',
           cursor.walking.highlight === true && cursor.walking.ghost === true &&
-          cursor.walking.canBuild === true,
+          cursor.walking.cross === true && cursor.walking.canBuild === true,
           JSON.stringify(cursor.walking));
     /* And pointing at nothing draws nothing. It used to fall back to the ground a
        couple of steps ahead and hang a white block in the air there, whether or not
        he was building - on open ground that meant always. The fallback still places
        the block when he taps; it is just no longer drawn when he has not aimed. */
-    check('and pointing at nothing draws no box and no block',
+    check('and pointing at nothing draws no box, no block and no cross',
           !!cursor.atNothing && cursor.atNothing.highlight === false &&
-          cursor.atNothing.ghost === false,
+          cursor.atNothing.ghost === false && cursor.atNothing.cross === false,
           JSON.stringify(cursor.atNothing));
     /* The tap itself must still work, or this would be a regression dressed up as a
        tidy-up: no box on screen, but BUILD still puts a block on the ground ahead. */

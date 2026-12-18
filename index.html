@@ -177,6 +177,9 @@ body.touch #palette{display:none}
    driving seat, and Fly, Jump and Fly Lower are not what a kart is for. What is left is the
    stick, which steers, and the four chips along the top - one of which is the way out. */
 #palette.drivinghide,#hint.drivinghide,#pads.drivinghide,#crosshair.drivinghide{display:none}
+/* And away again whenever there is nothing under it to act on, so it keeps the
+   same company as the wireframe box and the white block. */
+#crosshair.noaim{display:none}
 /* The block button needs the same weight as the rule that shows it. `body.touch #blockBtn`
    carries an element as well as an id and a class, so it beat `#blockBtn.drivinghide` and the
    button stayed on screen through the whole thing - which a test counting computed styles
@@ -3989,6 +3992,7 @@ scene.add(highlight);
 
 /* a translucent preview of the block about to be placed, so he can see where
    it will land before he taps BUILD */
+var crossOn=true;   /* whether the aiming cross is currently shown */
 var ghostMat=new THREE.MeshBasicMaterial({color:srgb(0xffffff),transparent:true,opacity:0.45,depthWrite:false});
 var ghost=new THREE.Mesh(new THREE.BoxGeometry(0.98,0.98,0.98),ghostMat);
 ghost.add(new THREE.LineSegments(
@@ -12303,6 +12307,14 @@ function frame(){
          This is only about what is shown. */
       var h=aim();
       var at=(h&&!h.assisted)?h:null;       /* assisted = nothing was under the cross */
+      /* The white cross keeps them company. Only when it changes: this runs every
+         frame, and writing a class on every one of them is work for nothing. */
+      var wantCross=(at!==null);
+      if(wantCross!==crossOn){
+        crossOn=wantCross;
+        var xhair=document.getElementById('crosshair');
+        if(xhair) xhair.classList.toggle('noaim',!crossOn);
+      }
       if(at){
         highlight.visible=true;
         highlight.position.set(at.x+0.5,at.y+0.5,at.z+0.5);
@@ -12898,6 +12910,7 @@ window.__henrycraft={
             /* Whether the thing under the cross is a real block or the ground the
                assist fell back on. Only the first is drawn. */
             assisted:!!(h&&h.assisted),
+            cross:getComputedStyle(document.getElementById('crosshair')).display!=='none',
             highlight:highlight.visible, ghost:ghost.visible};
   },
   lapLength:function(){ return trackInfo?+trackInfo.length.toFixed(1):0; },
