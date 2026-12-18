@@ -12289,25 +12289,30 @@ function frame(){
       updateHeldSnack();
       if(digHeld){ digTime+=dt; if(digTime>0.23){ digTime=0; dig(); } }
       if(buildHeld){ buildTime+=dt; if(buildTime>0.23){ buildTime=0; build(); } }
+      /* The box and the white block are drawn only when he is really pointing at
+         something.
+
+         They used to be drawn from `buildTarget()`, which falls back to the ground
+         a couple of steps ahead when he is pointing at nothing in reach - so on
+         open ground there was always a block hanging in front of him, whether or
+         not he was building. In a wood or on a hillside it sits against something
+         and looks intended; on the flat it is a white box floating in the air.
+
+         The fallback itself is untouched: DIG and BUILD still ask `aim()` and
+         `buildTarget()` for themselves, so a tap does exactly what it always did.
+         This is only about what is shown. */
       var h=aim();
-      if(h){
+      var at=(h&&!h.assisted)?h:null;       /* assisted = nothing was under the cross */
+      if(at){
         highlight.visible=true;
-        highlight.position.set(h.x+0.5,h.y+0.5,h.z+0.5);
-        var pc=buildTarget();
-        if(pc){
-          ghost.visible=true;
-          ghost.position.set(pc.x+0.5,pc.y+0.5,pc.z+0.5);
-          ghost.scale.setScalar(1+Math.sin(now*6)*0.04);
-        } else ghost.visible=false;
-      } else {
-        highlight.visible=false;
-        var pc2=buildTarget();
-        if(pc2){
-          ghost.visible=true;
-          ghost.position.set(pc2.x+0.5,pc2.y+0.5,pc2.z+0.5);
-          ghost.scale.setScalar(1+Math.sin(now*6)*0.04);
-        } else ghost.visible=false;
-      }
+        highlight.position.set(at.x+0.5,at.y+0.5,at.z+0.5);
+      } else highlight.visible=false;
+      var pc=at?placeCell(at):null;
+      if(pc){
+        ghost.visible=true;
+        ghost.position.set(pc.x+0.5,pc.y+0.5,pc.z+0.5);
+        ghost.scale.setScalar(1+Math.sin(now*6)*0.04);
+      } else ghost.visible=false;
     } else {
       /* slow orbit over the world while the start screen is up */
       introAngle+=dt*0.09;
@@ -12888,7 +12893,11 @@ window.__henrycraft={
   /* Is the game offering to dig or place anything right now? Both halves, because the
      wireframe box and the ghost block are drawn from different answers. */
   aiming:function(){
-    return {canBuild:canBuild(), aim:!!aim(), target:!!buildTarget(),
+    var h=aim();
+    return {canBuild:canBuild(), aim:!!h, target:!!buildTarget(),
+            /* Whether the thing under the cross is a real block or the ground the
+               assist fell back on. Only the first is drawn. */
+            assisted:!!(h&&h.assisted),
             highlight:highlight.visible, ghost:ghost.visible};
   },
   lapLength:function(){ return trackInfo?+trackInfo.length.toFixed(1):0; },

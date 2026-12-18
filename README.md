@@ -126,6 +126,24 @@ about twelve blocks a second against five and a half - but the grass is a reason
 the road rather than a punishment: nothing about being off the track stops him, hurts him
 or takes anything away.
 
+**The box and the white block are only drawn when he is pointing at something.**
+Aim at a block and the wireframe box sits on it with the white block showing where a new
+one would land. Point at open ground, water or sky and the screen is clean.
+
+They used to be drawn from `buildTarget()`, which falls back to the ground a couple of
+steps ahead when there is nothing under the cross &mdash; so on open ground a white block
+hung in the air in front of him at all times, building or not. In a wood or against a
+hillside it sits on something and looks intended; on the flat it looks like a bug. The
+Theme Park, being flat and wide, is where it finally got noticed.
+
+**The fallback itself is untouched.** `dig()` and `build()` ask `aim()` and `buildTarget()`
+for themselves, so a tap still places a block on the ground ahead exactly as before. This
+is only about what is drawn &mdash; a tidy-up that quietly stopped BUILD working would be
+far worse than the thing it tidied. There is a check for precisely that.
+
+The white cross stays. It is the mark you use to *get* on target, so one that disappeared
+whenever you were off target could not be aimed with at all.
+
 **Driving is not building.** From the driving seat the wireframe box that shows where a
 block would go is gone, and so are the block picker, the keyboard crib, and on a tablet **all
 seven action buttons** &mdash; Dig, Build, Dig Down, Dig Up, Fly, Jump and Fly Lower. Four of

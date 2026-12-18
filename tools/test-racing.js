@@ -602,9 +602,28 @@ function note(l) { notes.push(l); console.log(`        ${l}`); }
         crosshair: getComputedStyle(document.getElementById('crosshair')).display !== 'none',
       });
       if (H.kart()) H.toggleKart();
+      /* Looking down at the road, so there is really something under the cross.
+         The box and the white block are only drawn for a real target now, so a
+         check that did not aim at anything would be measuring the wrong thing. */
+      H.setPitch(-0.5);
       await frame();
       const walking = H.aiming();
       const chromeWalking = shown();
+      /* And somewhere with nothing under the cross. Hunted for rather than assumed:
+         the first version of this pointed straight up and believed it, but the
+         circuit has hills and the ray still landed on one, so it was measuring the
+         aimed case and calling it the unaimed one. Search until the game itself
+         says it has fallen back on the assist, and leave it null if that never
+         happens, so the checks below cannot pass on nothing. */
+      let atNothing = null;
+      for (const q of [1.4, 1.2, 1.0, 0.8, 0.6, 0.4, 0.2, 0.0]) {
+        H.setPitch(q);
+        await frame();
+        const a = H.aiming();
+        if (a.assisted) { atNothing = Object.assign({pitch: q}, a); break; }
+      }
+      H.setPitch(-0.5);
+      await frame();
       /* Dig with the cursor up, to be sure the road is diggable on foot at all - otherwise
          the check below would pass on a road nothing can touch. */
       const p = H.player();
@@ -626,12 +645,28 @@ function note(l) { notes.push(l); console.log(`        ${l}`); }
       H.toggleKart();
       await frame();
       const backOnFoot = H.aiming();
-      return {walking, driving, backOnFoot, dugOnFoot, dugWhileDriving: before !== after,
+      return {walking, atNothing, driving, backOnFoot, dugOnFoot,
+              dugWhileDriving: before !== after,
               chrome: {walking: chromeWalking, driving: chromeDriving, back: shown()}};
     });
-    check('on foot the cursor is there, as it always was',
-          cursor.walking.highlight === true && cursor.walking.canBuild === true,
+    check('on foot, pointing at the road, the cursor is there',
+          cursor.walking.highlight === true && cursor.walking.ghost === true &&
+          cursor.walking.canBuild === true,
           JSON.stringify(cursor.walking));
+    /* And pointing at nothing draws nothing. It used to fall back to the ground a
+       couple of steps ahead and hang a white block in the air there, whether or not
+       he was building - on open ground that meant always. The fallback still places
+       the block when he taps; it is just no longer drawn when he has not aimed. */
+    check('and pointing at nothing draws no box and no block',
+          !!cursor.atNothing && cursor.atNothing.highlight === false &&
+          cursor.atNothing.ghost === false,
+          JSON.stringify(cursor.atNothing));
+    /* The tap itself must still work, or this would be a regression dressed up as a
+       tidy-up: no box on screen, but BUILD still puts a block on the ground ahead. */
+    check('but BUILD still has somewhere to put a block when he has not aimed',
+          !!cursor.atNothing && cursor.atNothing.target === true &&
+          cursor.atNothing.assisted === true,
+          JSON.stringify(cursor.atNothing));
     check('and on foot he really can dig the road, so the next check means something',
           cursor.dugOnFoot === true, JSON.stringify(cursor));
     check('in the kart the wireframe box and the ghost block are both gone',
