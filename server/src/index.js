@@ -94,6 +94,12 @@ function safeDistrictName(raw) {
    list written here, so there is no field in this message a grown-up could type
    into that a child would read. */
 const TRACK_KEYS = ['straight','up','down','flat','left','right','loop','hill'];
+/* What a track may be painted: a colour and a pattern, both from a list written
+   here rather than taken on trust from the client. An empty look means "whatever
+   this kind usually is", which is what every track saved before he could paint
+   one carries. */
+const TRACK_LOOK_KEYS = ['', 'blue','green','yellow','orange','red','pink','purple','white'];
+const TRACK_PATTERN_KEYS = ['plain','stripe','rainbow'];
 const TRACK_MAX_PIECES = 120;
 function safeCoaster(c) {
   if (c === null) return null;
@@ -107,7 +113,9 @@ function safeCoaster(c) {
   /* Coaster or water slide, and nothing else. A record written before slides
      existed carries no kind, and a coaster is the right thing to call it. */
   const kind = c.kind === 'slide' ? 'slide' : 'coaster';
-  return {x: c.x, y: c.y, z: c.z, yaw: c.yaw, kind, pieces};
+  const look = TRACK_LOOK_KEYS.includes(c.look) ? c.look : '';
+  const pattern = TRACK_PATTERN_KEYS.includes(c.pattern) ? c.pattern : 'plain';
+  return {x: c.x, y: c.y, z: c.z, yaw: c.yaw, kind, look, pattern, pieces};
 }
 
 /* Where the animals are: two lists of [x, y, z, facing], one per animal and one
@@ -210,7 +218,7 @@ export default {
          see under `wrangler dev`, where there is no commit to name. */
       const commit = typeof env.COMMIT === 'string' && env.COMMIT ? env.COMMIT : 'dev';
       return new Response('ok look=1 characters=' + CHARACTER_NAMES.length +
-                          ' portals=1 standings=1 karts=1 reask=1 zoo=1 stock=1 eat=1 coaster=1 slide=1' +
+                          ' portals=1 standings=1 karts=1 reask=1 zoo=1 stock=1 eat=1 coaster=1 slide=1 paint=1' +
                           ' commit=' + commit.slice(0, 40),
                           {headers: {'content-type': 'text/plain'}});
     }

@@ -2907,6 +2907,159 @@ function slope(pts) {
         kinds.noKind === 'coaster' && kinds.junkKind === 'coaster',
         JSON.stringify(kinds));
 
+  // ---- 6k: painting it ------------------------------------------------------
+  /* He asked for his slide in other colours and with stripes. A stripe is not a
+     texture here - it is the same swept tube cut into bands along its length,
+     each band its own mesh of its own colour - so the thing that could go wrong
+     is not the colour but the geometry: a pattern that quietly built more track,
+     or a different shape of it, would be a bug that looked like a feature.
+
+     So these measure the track rather than the buttons: how many colours are
+     standing in the world, how many triangles they are made of, and whether the
+     curve underneath came out the same. */
+  console.log('\n6k. painting the slide');
+  const paint = await page.evaluate(() => {
+    const H = window.__henrycraft, out = {};
+    H.trackClearAll(); H.trackBegin();
+    ['up','up','right','loop','down','straight'].forEach(k => H.trackAdd(k));
+
+    H.trackSetKind('slide');
+    const plain = H.coasterInfo();
+    out.slideDefault = {state: H.trackState(), colours: plain.colours,
+                        tris: plain.tris, length: plain.length,
+                        inverted: plain.inverted};
+
+    /* Tapping a swatch and a pattern chip the way a finger does. */
+    const tap = (sel) => {
+      const n = document.querySelector(sel);
+      if (!n) return false;
+      n.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, cancelable: true}));
+      return true;
+    };
+    out.tappedGreen = tap('#trackLooks .tlook[data-look="green"]');
+    out.afterGreen = {lit: H.trackState().lookLit, colours: H.coasterInfo().colours};
+    out.tappedStripe = tap('#trackPats .tpat[data-pattern="stripe"]');
+    const striped = H.coasterInfo();
+    out.afterStripe = {pattern: H.trackState().pattern, colours: striped.colours,
+                       tris: striped.tris, length: striped.length,
+                       inverted: striped.inverted};
+    /* Which chips are lit, so the panel agrees with the track. */
+    const st = H.trackState();
+    out.litLook = st.looks.filter(o => o.on).map(o => o.look);
+    out.litPat = st.pats.filter(o => o.on).map(o => o.pattern);
+    out.swatches = st.looks.length;
+    out.patterns = st.pats.length;
+
+    H.trackSetPattern('rainbow');
+    const rain = H.coasterInfo();
+    out.rainbow = {colours: rain.colours, tris: rain.tris, length: rain.length,
+                   inverted: rain.inverted};
+    /* How the triangles are shared out between the bands. If the band chooser
+       went wrong - the wrong modulo, say - every length of tube would land in
+       one mesh and the rest would be empty, while the totals stayed right. */
+    out.bandShare = H.coasterBands();
+
+    /* Saved, sent and read back. */
+    H.trackSetLook('purple'); H.trackSetPattern('stripe');
+    const rec = H.trackToSave();
+    out.saved = {look: rec.look, pattern: rec.pattern};
+    H.trackSetLook('white'); H.trackSetPattern('plain');
+    H.trackFromSave(rec);
+    out.restored = {look: H.trackState().look, pattern: H.trackState().pattern};
+    /* A colour and a pattern this build has never heard of, and a record from
+       before he could paint one at all. */
+    H.trackFromSave(Object.assign({}, rec, {look: 'chartreuse', pattern: 'swirl'}));
+    out.junk = {lit: H.trackState().lookLit, pattern: H.trackState().pattern};
+    const old = {x: rec.x, y: rec.y, z: rec.z, yaw: rec.yaw,
+                 kind: 'slide', pieces: rec.pieces};
+    H.trackFromSave(old);
+    out.older = {lit: H.trackState().lookLit, pattern: H.trackState().pattern,
+                 colours: H.coasterInfo().colours};
+
+    /* And a coaster is painted by the same two rows, but comes in its own colour
+       until he picks one - so every coaster already built still has the rails he
+       knows. */
+    H.trackClearAll(); H.trackSetKind('coaster'); H.trackBegin();
+    ['up','down'].forEach(k => H.trackAdd(k));
+    out.coasterDefault = {lit: H.trackState().lookLit,
+                          colours: H.coasterInfo().colours};
+    H.trackSetLook('pink');
+    out.coasterPink = H.coasterInfo().colours;
+    /* Two more rows in a panel that was already most of a phone screen. The
+       shortest screen he plays on in landscape is 375 tall, and the card has to
+       sit inside that with room for its own margin - measured here so that the
+       next row added to this panel cannot quietly push the buttons off the
+       bottom of his tablet. */
+    out.cardTall = Math.round(
+      document.querySelector('#trackPanel .pickcard').getBoundingClientRect().height);
+    H.trackClearAll();
+    return out;
+  });
+
+  check('a new slide is the blue it has always been, in one piece',
+        paint.slideDefault.state.lookLit === 'blue' &&
+        paint.slideDefault.state.pattern === 'plain' &&
+        paint.slideDefault.colours[0] === '#43c7e8',
+        JSON.stringify(paint.slideDefault.colours));
+  check('there are eight colours and three patterns to tap',
+        paint.swatches === 8 && paint.patterns === 3,
+        `${paint.swatches} colours, ${paint.patterns} patterns`);
+  check('tapping green paints the flume green',
+        paint.tappedGreen === true && paint.afterGreen.lit === 'green' &&
+        paint.afterGreen.colours[0] === '#4cc24f',
+        JSON.stringify(paint.afterGreen));
+  check('tapping stripes puts white bands between the green ones',
+        paint.tappedStripe === true && paint.afterStripe.pattern === 'stripe' &&
+        paint.afterStripe.colours[0] === '#4cc24f' &&
+        paint.afterStripe.colours[1] === '#f7f7f7',
+        JSON.stringify(paint.afterStripe.colours));
+  check('and the chips lit are the colour and pattern he chose',
+        paint.litLook.join(',') === 'green' && paint.litPat.join(',') === 'stripe',
+        `${paint.litLook} / ${paint.litPat}`);
+  check('rainbow lays six colours along it, in rainbow order',
+        paint.rainbow.colours.slice(0, 6).join(',') ===
+          '#e8402b,#f08a2b,#f7d13d,#4cc24f,#3aa0e8,#9a5fd0',
+        JSON.stringify(paint.rainbow.colours));
+  /* The one that matters. Painting it must cost nothing: the same triangles,
+     grouped differently. A pattern that built more track would eat a phone's
+     frame rate for a colour. */
+  check('painting it does not build any more track than a plain one',
+        paint.slideDefault.tris === paint.afterStripe.tris &&
+        paint.slideDefault.tris === paint.rainbow.tris,
+        `plain ${paint.slideDefault.tris}, stripes ${paint.afterStripe.tris}, ` +
+        `rainbow ${paint.rainbow.tris}`);
+  check('nor does it bend the slide into a different shape',
+        paint.slideDefault.length === paint.rainbow.length &&
+        paint.slideDefault.inverted === paint.rainbow.inverted,
+        `${paint.slideDefault.length}/${paint.rainbow.length} blocks, ` +
+        `${paint.slideDefault.inverted}/${paint.rainbow.inverted} upside down`);
+  /* Six bands, each with a real share of the track in it. */
+  const share = paint.bandShare;
+  const evenly = share.length === 6 && share.every(n => n > 0) &&
+                 Math.max(...share) - Math.min(...share) <= Math.max(...share) * 0.5;
+  check('and every one of the six bands gets a share of it',
+        evenly, JSON.stringify(share));
+  check('the colour and the pattern are saved with the track',
+        paint.saved.look === 'purple' && paint.saved.pattern === 'stripe' &&
+        paint.restored.look === 'purple' && paint.restored.pattern === 'stripe',
+        JSON.stringify([paint.saved, paint.restored]));
+  check('a colour this game has never heard of is simply the usual one',
+        paint.junk.lit === 'blue' && paint.junk.pattern === 'plain',
+        JSON.stringify(paint.junk));
+  check('and a slide saved before he could paint one is still plain blue',
+        paint.older.lit === 'blue' && paint.older.pattern === 'plain' &&
+        paint.older.colours[0] === '#43c7e8',
+        JSON.stringify(paint.older));
+  check('a coaster paints too, but keeps its own rails until he picks a colour',
+        paint.coasterDefault.lit === 'red' &&
+        paint.coasterDefault.colours[0] === '#e8532b' &&
+        paint.coasterPink[0] === '#f2719f',
+        JSON.stringify([paint.coasterDefault.colours[0], paint.coasterPink[0]]));
+  check('and the builder still fits on the shortest phone he plays on',
+        paint.cardTall <= 370, `${paint.cardTall}px tall, 375px of screen`);
+  note(`a rainbow slide: ${paint.rainbow.tris} triangles in ${share.length} bands ` +
+       `of [${share.join(', ')}], the same ${paint.slideDefault.tris} a plain one costs`);
+
   /* ---- 6h: his money is still there tomorrow ------------------------------
      A reload really is the check here. An earlier version asked only whether the
      coins survived a district switch, which they do whether or not they were

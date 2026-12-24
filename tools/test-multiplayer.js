@@ -1610,6 +1610,27 @@ function requireNode22() {
       check('turning it into a water slide turns it into one on both screens',
             wetToo && wetBoth.every(b => b.kind === 'slide' && b.watery === true),
             JSON.stringify(wetBoth));
+      /* And the paint with it. The colour and the pattern are two more short
+         words riding beside the kind, and the server keeps its own list of both,
+         so a slide painted green with stripes on one screen has to be green with
+         stripes on the other - not quietly back to blue because the server
+         dropped a word it did not recognise. */
+      await C1.evaluate(() => {
+        const H = window.__henrycraft;
+        H.trackSetLook('green'); H.trackSetPattern('stripe');
+      });
+      const paintToo = await waitFor(C2, () =>
+        window.__henrycraft.trackState().pattern === 'stripe', null, 30000);
+      const paintBoth = await Promise.all([C1, C2].map(pg => pg.evaluate(() => {
+        const H = window.__henrycraft;
+        return {lit: H.trackState().lookLit, pattern: H.trackState().pattern,
+                colours: H.coasterInfo().colours.slice(0, 2)};
+      })));
+      check('and painting it green with stripes paints it on both screens',
+            paintToo && paintBoth.every(b => b.lit === 'green' &&
+              b.pattern === 'stripe' && b.colours[0] === '#4cc24f' &&
+              b.colours[1] === '#f7f7f7'),
+            JSON.stringify(paintBoth));
       note(`a ${grew}-piece coaster built on one screen, ridden from both`);
       await retire(C1, C2);
     }

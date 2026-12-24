@@ -216,6 +216,23 @@ body.touch #blockBtn{
 #trackKinds .tkind i{font-style:normal;font-size:24px;line-height:1}
 #trackKinds .tkind span{font-size:15px;font-weight:700}
 #trackKinds .tkind.on{background:rgba(255,255,255,.26);border-color:#ffd23f}
+/* Paint: round colour buttons, and three little bars showing what each pattern
+   does to the colour he has chosen. The bars matter more than the words under
+   them, because he cannot read the words. */
+#trackPaint{display:flex;gap:12px;align-items:center;justify-content:center;
+  margin:0 0 10px;flex-wrap:wrap}
+#trackLooks{display:flex;gap:7px}
+#trackLooks .tlook{width:30px;height:30px;border-radius:50%;cursor:pointer;
+  border:3px solid rgba(255,255,255,.35);box-shadow:0 2px 0 rgba(0,0,0,.4)}
+#trackLooks .tlook.on{border-color:#ffd23f;transform:scale(1.14)}
+#trackPats{display:flex;gap:7px}
+#trackPats .tpat{display:flex;flex-direction:column;align-items:center;gap:3px;
+  padding:5px 7px;border-radius:10px;cursor:pointer;color:#fff;
+  background:rgba(255,255,255,.10);border:2px solid transparent}
+#trackPats .tpat b{display:block;width:40px;height:13px;border-radius:4px;
+  border:1px solid rgba(0,0,0,.45)}
+#trackPats .tpat span{font-size:10px;font-weight:800;letter-spacing:.03em}
+#trackPats .tpat.on{background:rgba(255,255,255,.26);border-color:#ffd23f}
 #trackGrid .tpiece{
   width:78px;height:70px;border-radius:12px;border:3px solid var(--ink);
   background:rgba(18,42,71,.85);box-shadow:0 4px 0 rgba(0,0,0,.45);
@@ -733,6 +750,10 @@ body.touch #hint{display:none}
     <div class="pickcard">
       <div class="pickhead" id="trackHead">Build a roller coaster</div>
       <div id="trackKinds"></div>
+      <div id="trackPaint">
+        <div id="trackLooks"></div>
+        <div id="trackPats"></div>
+      </div>
       <div id="trackGrid"></div>
       <div id="trackTools"></div>
     </div>
@@ -6032,13 +6053,20 @@ function rcQuad(P,A,B,C,D){
   P.push(A.x,A.y,A.z, C.x,C.y,C.z, D.x,D.y,D.z);
 }
 /* One bar swept the length of the track at a fixed offset from its centre. */
-function rcTube(fr,closed,ox,oy,hw,hh,P){
+/* `band`, when it is given, chooses which array each short length of tube is
+   written into, so one sweep can come out as several meshes of different
+   colours. That is all a stripe is: the same tube, cut into bands along its
+   length. Every sweep of one cross-section is cut at the same sample numbers,
+   so the stripe runs right round the trough - floor and both walls - instead of
+   round only the part that happened to be drawn first. */
+function rcTube(fr,closed,ox,oy,hw,hh,P,band){
   var n=fr.length, last=closed?n:n-1, i,k;
   for(i=0;i<last;i++){
+    var out=band?band(i):P;
     var A=rcRing(fr[i],ox,oy,hw,hh), B=rcRing(fr[(i+1)%n],ox,oy,hw,hh);
     for(k=0;k<4;k++){
       var j=(k+1)&3;
-      rcQuad(P,A[k],B[k],B[j],A[j]);
+      rcQuad(out,A[k],B[k],B[j],A[j]);
     }
   }
 }
@@ -6080,30 +6108,45 @@ function rcMesh(P,colour,opacity){
   var spec={color:srgb(colour)};
   if(opacity!==undefined){ spec.transparent=true; spec.opacity=opacity; spec.depthWrite=false; }
   var m=new THREE.Mesh(g,new THREE.MeshLambertMaterial(spec));
+  /* The colour as it was asked for. The material holds it converted to linear
+     light, so reading it back off there and rounding to eight bits a channel is
+     not reliably the number that went in. */
+  m.userData.paint=colour;
   scene.add(m);
   coasterMeshes.push(m);
   return m;
 }
 /* Rails, spine, sleepers and legs, from a set of frames. */
 function coasterBuild(fr,closed){
-  var rail=[], tie=[], leg=[], wet=[], i;
+  var tie=[], leg=[], wet=[], i;
   var n=fr.length;
   if(!n) return {rails:0,ties:0,legs:0};
   var slide=(trackKind==='slide');
   var ties=0;
+  /* One array of triangles per colour the paint calls for. A plain track asks
+     for one colour, so there is one array and one mesh, exactly as before; a
+     striped one asks for two and a rainbow for six. Which band a length of tube
+     belongs to is its sample number divided by the band length, so the answer is
+     the same for every sweep and the bands line up across them. */
+  var paint=trackPaint();
+  var bands=paint.map(function(){ return []; });
+  var rail=bands[0];
+  var band=(bands.length<2) ? null : function(i){
+    return bands[Math.floor(i/TRACK_BAND)%bands.length];
+  };
   if(slide){
     /* A trough: a wide floor, a wall up each side, and a sheet of water lying in
        the bottom of it. Swept along exactly the frames the rails would have used,
        which is why a loop works here too - the water goes round the inside of it
        the same way the car does. */
-    rcTube(fr,closed,0,-0.20,0.56,0.06,rail);          /* the floor */
-    rcTube(fr,closed,-0.56,0.06,0.06,0.28,rail);       /* left wall */
-    rcTube(fr,closed, 0.56,0.06,0.06,0.28,rail);       /* right wall */
+    rcTube(fr,closed,0,-0.20,0.56,0.06,rail,band);     /* the floor */
+    rcTube(fr,closed,-0.56,0.06,0.06,0.28,rail,band);  /* left wall */
+    rcTube(fr,closed, 0.56,0.06,0.06,0.28,rail,band);  /* right wall */
     rcTube(fr,closed,0,-0.11,0.50,0.035,wet);          /* the water in it */
   } else {
-    rcTube(fr,closed,-COASTER_GAUGE/2,0,COASTER_RAIL,COASTER_RAIL,rail);
-    rcTube(fr,closed, COASTER_GAUGE/2,0,COASTER_RAIL,COASTER_RAIL,rail);
-    rcTube(fr,closed,0,-0.30,0.10,0.10,rail);           /* the spine under them */
+    rcTube(fr,closed,-COASTER_GAUGE/2,0,COASTER_RAIL,COASTER_RAIL,rail,band);
+    rcTube(fr,closed, COASTER_GAUGE/2,0,COASTER_RAIL,COASTER_RAIL,rail,band);
+    rcTube(fr,closed,0,-0.30,0.10,0.10,rail,band);      /* the spine under them */
     for(i=0;i<n;i+=COASTER_TIE_EVERY){
       if(!closed && i+1>=n) break;
       rcBar(fr[i],0.07,0,-0.15,COASTER_GAUGE/2+0.06,0.055,tie);
@@ -6124,13 +6167,19 @@ function coasterBuild(fr,closed){
     rcPost(f.p.x,gy,f.p.y-0.42,f.p.z,0.11,leg);
     legs++;
   }
-  rcMesh(rail, slide?0x43c7e8:0xe8532b);   /* blue flume, or orange-red rails */
+  var tris=0, bandTris=[];
+  bands.forEach(function(P,k){
+    bandTris.push(P.length/9);
+    tris+=P.length/9;
+    rcMesh(P, paint[k]);
+  });
   rcMesh(tie,  0x44505f);                  /* dark steel sleepers */
   rcMesh(leg,  0x8d97a6);                  /* pale grey legs */
-  /* The water lies in the trough and is seen through, so it goes in its own mesh
-     with its own material rather than being another colour of plastic. */
+  /* The water stays water-coloured whatever the flume is painted. It is the one
+     part of a slide that is not plastic, and a lime-green river would read as a
+     mistake rather than as a choice. */
   if(wet.length) rcMesh(wet, 0x2fa8d8, 0.72);
-  return {rails:rail.length/9, ties:ties, legs:legs};
+  return {rails:tris, ties:ties, legs:legs, bandTris:bandTris};
 }
 
 /* The whole thing, from a list of control points to something standing in the
@@ -6143,6 +6192,7 @@ function coasterShow(P,closed){
   coasterBank(fr,closed);
   var built=coasterBuild(fr,closed);
   coaster={pts:P.slice(), closed:!!closed, frames:fr,
+           bandTris:built.bandTris,
            length:pts.length*COASTER_STEP};
   return {samples:pts.length, length:+coaster.length.toFixed(1),
           tris:built.rails, ties:built.ties, legs:built.legs};
@@ -6423,6 +6473,81 @@ function trackSetKind(k){
   return true;
 }
 
+/* ---- what it is painted like ----
+
+   He asked for his water slide in other colours, and for stripes. Both are the
+   same question - what colour is each length of tube - so they are one thing
+   here: a colour, and a pattern that says how that colour is laid along the
+   track. It paints a coaster too, for nothing, because a coaster is the same
+   sweep with a different cross-section.
+
+   `trackLook` is empty until he chooses, and empty means "whatever this kind is
+   usually": blue for a flume, orange-red for rails. That keeps every slide and
+   coaster already saved looking exactly as it did, and it means switching
+   between the two does not drag a colour across with it until he has actually
+   picked one. */
+var TRACK_LOOKS=[
+  {key:'blue',   name:'Blue',   colour:0x43c7e8},
+  {key:'green',  name:'Green',  colour:0x4cc24f},
+  {key:'yellow', name:'Yellow', colour:0xf7d13d},
+  {key:'orange', name:'Orange', colour:0xf08a2b},
+  {key:'red',    name:'Red',    colour:0xe8532b},
+  {key:'pink',   name:'Pink',   colour:0xf2719f},
+  {key:'purple', name:'Purple', colour:0x9a5fd0},
+  {key:'white',  name:'White',  colour:0xf2f4f7}
+];
+var TRACK_PATTERNS=[
+  {key:'plain',   name:'Plain'},
+  {key:'stripe',  name:'Stripes'},
+  {key:'rainbow', name:'Rainbow'}
+];
+var TRACK_STRIPE=0xf7f7f7;     /* the white half of a stripe */
+var TRACK_RAINBOW=[0xe8402b,0xf08a2b,0xf7d13d,0x4cc24f,0x3aa0e8,0x9a5fd0];
+/* Samples of track in one band. A sample is COASTER_STEP apart, so four of them
+   is about a block and three quarters - wide enough to read as a stripe from
+   inside the ride, narrow enough that a short slide still gets several. */
+var TRACK_BAND=4;
+var trackLook='';              /* '' = the usual colour for this kind */
+var trackPattern='plain';
+/* Which swatch is lit: his choice, or the one this kind comes in. */
+function trackLookKey(){
+  if(trackLook) return trackLook;
+  return (trackKind==='slide')?'blue':'red';
+}
+function trackLookColour(){
+  var k=trackLookKey(), i;
+  for(i=0;i<TRACK_LOOKS.length;i++) if(TRACK_LOOKS[i].key===k) return TRACK_LOOKS[i].colour;
+  return 0x43c7e8;
+}
+/* The colours one band after another, which is the whole of the pattern. One
+   colour means a plain track and a single mesh. */
+function trackPaint(){
+  if(trackPattern==='rainbow') return TRACK_RAINBOW.slice();
+  if(trackPattern==='stripe') return [trackLookColour(), TRACK_STRIPE];
+  return [trackLookColour()];
+}
+/* Changing the paint does not take him off the ride, the way changing between a
+   coaster and a slide has to: the curve is untouched, only the colour of it
+   differs, and the ride holds how far along it is rather than the meshes. */
+function trackSetLook(k){
+  var ok=TRACK_LOOKS.some(function(o){ return o.key===k; });
+  if(!ok||k===trackLookKey()) return false;
+  trackLook=k;
+  trackRebuild();
+  paintTrackPanel();
+  sfx('place');
+  return true;
+}
+function trackSetPattern(k){
+  var ok=TRACK_PATTERNS.some(function(o){ return o.key===k; });
+  if(!ok||k===trackPattern) return false;
+  trackPattern=k;
+  trackRebuild();
+  paintTrackPanel();
+  sfx('place');
+  return true;
+}
+
 /* The control points a list of pieces describes, walked from the start. */
 function coasterPath(pieces,start){
   var P=[], yaw=start.yaw||0, pitch=0;
@@ -6591,6 +6716,53 @@ function paintTrackPanel(){
         kinds.appendChild(d);
       });
   }
+  /* The colours, as circles of the colour itself. */
+  var looks=document.getElementById('trackLooks');
+  if(looks){
+    looks.textContent='';
+    var lit=trackLookKey();
+    TRACK_LOOKS.forEach(function(o){
+      var d=document.createElement('div');
+      d.className='tlook'+(o.key===lit?' on':'');
+      d.dataset.look=o.key;
+      d.title=o.name;
+      d.style.background=hex(o.colour);
+      d.addEventListener('pointerdown',function(e){
+        e.preventDefault(); e.stopPropagation();
+        trackSetLook(o.key);
+      });
+      looks.appendChild(d);
+    });
+  }
+  /* And the patterns, each drawn in the colour he has picked, so the bar shows
+     what he is about to get rather than what it would look like in some other
+     colour. */
+  var pats=document.getElementById('trackPats');
+  if(pats){
+    pats.textContent='';
+    var base=hex(trackLookColour()), stripe=hex(TRACK_STRIPE);
+    TRACK_PATTERNS.forEach(function(o){
+      var d=document.createElement('div');
+      d.className='tpat'+(trackPattern===o.key?' on':'');
+      d.dataset.pattern=o.key;
+      var bar=document.createElement('b');
+      if(o.key==='stripe')
+        bar.style.background='repeating-linear-gradient(115deg,'+base+' 0 7px,'+
+                             stripe+' 7px 14px)';
+      else if(o.key==='rainbow')
+        bar.style.background='linear-gradient(90deg,'+
+          TRACK_RAINBOW.map(hex).join(',')+')';
+      else bar.style.background=base;
+      var lab=document.createElement('span');
+      lab.textContent=o.name;
+      d.appendChild(bar); d.appendChild(lab);
+      d.addEventListener('pointerdown',function(e){
+        e.preventDefault(); e.stopPropagation();
+        trackSetPattern(o.key);
+      });
+      pats.appendChild(d);
+    });
+  }
   grid.textContent='';
   TRACK_PIECES.forEach(function(pc){
     var d=document.createElement('div');
@@ -6643,7 +6815,8 @@ function trackToSave(){
   if(!trackStart||!trackPieces.length) return null;
   return {x:+trackStart.x.toFixed(3), y:+trackStart.y.toFixed(3),
           z:+trackStart.z.toFixed(3), yaw:+trackStart.yaw.toFixed(4),
-          kind:trackKind, pieces:trackPieces.slice()};
+          kind:trackKind, look:trackLook, pattern:trackPattern,
+          pieces:trackPieces.slice()};
 }
 /* Never trust the record, whether it came off this device's disk or off a socket:
    only pieces this build knows, only a sane number of them, only finite numbers
@@ -6667,7 +6840,14 @@ function trackSafe(rec){
   /* A record from before water slides existed has no kind, and a coaster is the
      right thing to call it. Anything unrecognised is a coaster too. */
   var kind=(rec.kind==='slide')?'slide':'coaster';
-  return {start:{x:v.x,y:v.y,z:v.z,yaw:v.yaw}, kind:kind, pieces:pieces};
+  /* The paint, the same way: only a colour and a pattern this build knows about.
+     A record from before he could paint one carries neither, and an empty look
+     with a plain pattern is what every track looked like then. */
+  var look=TRACK_LOOKS.some(function(o){ return o.key===rec.look; }) ? rec.look : '';
+  var pattern=TRACK_PATTERNS.some(function(o){ return o.key===rec.pattern; })
+                ? rec.pattern : 'plain';
+  return {start:{x:v.x,y:v.y,z:v.z,yaw:v.yaw}, kind:kind,
+          look:look, pattern:pattern, pieces:pieces};
 }
 function trackFromSave(rec){
   var safe=trackSafe(rec);
@@ -6675,6 +6855,8 @@ function trackFromSave(rec){
   if(!safe){ trackPieces=[]; trackStart=null; coasterClear(); coaster=null; return false; }
   trackStart=safe.start;
   trackKind=safe.kind;
+  trackLook=safe.look;
+  trackPattern=safe.pattern;
   trackPieces=safe.pieces;
   trackRebuild();
   return true;
@@ -12718,10 +12900,13 @@ window.__henrycraft={
      built; `coasterInfo` is what is standing there now. */
   coasterDemo:coasterDemo, coasterShow:coasterShow, coasterClear:coasterClear,
   rideOn:rideOn, rideOff:rideOff, toggleRide:toggleRide, coasterAt:coasterAt,
+  /* Triangles per band of colour: how the paint shares the track out. */
+  coasterBands:function(){ return coaster?coaster.bandTris.slice():[]; },
   /* Building one piece at a time. `trackState` is what he has pressed so far. */
   trackBegin:trackBegin, trackAdd:trackAdd, trackUndo:trackUndo,
   trackClearAll:trackClearAll, openTrack:openTrack, closeTrack:closeTrack,
-  trackSetKind:trackSetKind,
+  trackSetKind:trackSetKind, trackSetLook:trackSetLook,
+  trackSetPattern:trackSetPattern,
   trackFromSave:trackFromSave, trackToSave:trackToSave,
   trackPath:function(){ return trackStart?coasterPath(trackPieces,trackStart):[]; },
   trackState:function(){
@@ -12731,6 +12916,22 @@ window.__henrycraft={
             open:!document.getElementById('trackPanel').classList.contains('hide'),
             tiles:document.querySelectorAll('#trackGrid .tpiece').length,
             kind:trackKind,
+            look:trackLook, lookLit:trackLookKey(), pattern:trackPattern,
+            /* What the paint actually comes to, as colours, so a test can check
+               the bands rather than the buttons. */
+            paint:trackPaint().map(function(c){ return hex(c); }),
+            looks:(function(){
+              var out=[], n=document.querySelectorAll('#trackLooks .tlook');
+              for(var i=0;i<n.length;i++) out.push({look:n[i].dataset.look,
+                                                    on:n[i].classList.contains('on')});
+              return out;
+            })(),
+            pats:(function(){
+              var out=[], n=document.querySelectorAll('#trackPats .tpat');
+              for(var i=0;i<n.length;i++) out.push({pattern:n[i].dataset.pattern,
+                                                    on:n[i].classList.contains('on')});
+              return out;
+            })(),
             kinds:(function(){
               var out=[], n=document.querySelectorAll('#trackKinds .tkind');
               for(var i=0;i<n.length;i++) out.push({kind:n[i].dataset.kind,
@@ -12764,6 +12965,12 @@ window.__henrycraft={
             length:+coaster.length.toFixed(1), low:+lo.toFixed(2), high:+hi.toFixed(2),
             /* Samples whose up points at the ground: the loop, measured. */
             inverted:inverted, meshes:coasterMeshes.length, kind:trackKind,
+            /* Every colour actually standing in the world, opaque ones first in
+               the order they were built: the bands of track, then the sleepers
+               and legs, then the water. Measured off the materials rather than
+               trusted from the palette. */
+            colours:coasterMeshes.map(function(m){
+              return hex(m.userData.paint); }),
             /* Whether any of it is drawn see-through: the water in a flume. */
             watery:coasterMeshes.some(function(m){ return !!(m.material&&m.material.transparent); }),
             /* These are built from raw vertex arrays rather than indexed, so the

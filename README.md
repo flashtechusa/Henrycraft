@@ -1425,6 +1425,36 @@ rubber ring instead of a car, and the brakes are heavier &mdash; water is not st
 so the same hill is a slower trip down. Everything else is shared, including the loop, if
 he wants one.
 
+### Painting it
+
+He asked for his slide in other colours and with stripes, which is one question rather
+than two: what colour is each length of tube. So the builder has one row of eight
+colours and one row of three patterns &mdash; **Plain**, **Stripes** and **Rainbow**
+&mdash; and the pattern chips are drawn in the colour he has picked, so the little bar
+shows what he is about to get. He cannot read the words under them.
+
+A stripe is not a texture. It is the same swept tube **cut into bands along its length**,
+each band its own mesh of its own colour, and every sweep of the cross-section is cut at
+the same sample numbers &mdash; so the stripe runs right round the trough, floor and both
+walls, and carries on round the inside of a loop. A band is four samples, about a block
+and three quarters.
+
+The useful consequence is that **painting it costs nothing**. The same triangles come out
+however it is painted; the pattern only decides which mesh each one goes into. A plain
+track is one mesh exactly as before, stripes are two, a rainbow is six, and the total is
+identical in all three cases &mdash; which is what the tests actually measure, because a
+pattern that quietly built more track would be a bug that looked like a feature.
+
+The water stays water-coloured whatever the flume is painted. It is the one part of a
+slide that is not plastic, and a lime-green river reads as a mistake rather than a choice.
+
+The colour is stored as **empty until he picks one**, and empty means "whatever this kind
+usually is": blue for a flume, orange-red for rails. Every slide and coaster saved before
+this existed therefore looks exactly as it did, and switching between the two does not
+drag a colour across with it until he has actually chosen. Both words ride with the
+pieces and are checked against a list on the server as well as here, so a colour this
+build has never heard of is simply the usual one rather than a track that fails to load.
+
 ### Two rules it will not break
 
 **It never stalls.** Being stuck half way up a hill with no way off is a fail state, and
