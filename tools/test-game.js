@@ -2704,6 +2704,75 @@ function slope(pts) {
        `${(coast.track.high - coast.track.low).toFixed(1)} tall, ` +
        `${coast.track.inverted} samples upside down`);
 
+  /* A loop he can go round without landing on the rail he came in on.
+
+     The first one was a circle standing up in the plane the track was already
+     travelling in, which returns to exactly where it started - so the track ran
+     back through itself and he rode up the loop onto his own rails. Drifting it
+     forwards did not help: both legs of ANY loop drawn in one plane have to
+     cross, so it has to come out of the plane. It now slides sideways by a
+     track's width and a half while it goes round, the way a real vertical loop
+     is built slightly out of plane for the same reason.
+
+     Measured as a distance rather than looked at: walk the whole track and find
+     the closest any two parts of it come, ignoring pairs that are near each
+     other ALONG the track, because that is just the next bit of rail. Anything
+     under a track's width means the two are sharing the same space. */
+  const clear = await page.evaluate(() => {
+    const H = window.__henrycraft;
+    function closest() {
+      const info = H.coasterInfo(), step = 0.3, pts = [];
+      for (let s = 0; s < info.length; s += step) {
+        const f = H.coasterAt(s);
+        if (f) pts.push(f.p);
+      }
+      /* Three blocks apart along the track is further than any bend here can
+         double back on itself, so anything closer in space is a real crossing. */
+      const skip = Math.ceil(3.0 / step);
+      let worst = 1e9, at = null;
+      for (let i = 0; i < pts.length; i++)
+        for (let j = i + skip; j < pts.length; j++) {
+          const d = Math.hypot(pts[i].x - pts[j].x, pts[i].y - pts[j].y,
+                               pts[i].z - pts[j].z);
+          if (d < worst) { worst = d; at = [+(i * step).toFixed(1), +(j * step).toFixed(1)]; }
+        }
+      return {gap: +worst.toFixed(2), at};
+    }
+    const out = {};
+    H.trackClearAll(); H.trackBegin();
+    ['up','up','flat','loop','straight','straight'].forEach(k => H.trackAdd(k));
+    out.coaster = closest();
+    out.info = H.coasterInfo();
+    /* Where it comes out: along the same heading as it went in, so the pieces
+       after a loop carry on straight instead of leaving at an angle. */
+    const a = H.coasterAt(0), e = H.coasterAt(out.info.length - 0.6);
+    out.turned = +Math.abs(Math.atan2(a.T.x, a.T.z) -
+                           Math.atan2(e.T.x, e.T.z)).toFixed(3);
+    /* And the same shape carries a trough, which is wider than rails. */
+    H.trackSetKind('slide');
+    out.slide = closest();
+    H.trackSetKind('coaster');
+    /* Two loops in a row is the case that would stack one on top of another. */
+    H.trackAdd('loop');
+    out.twice = closest();
+    H.trackClearAll();
+    return out;
+  });
+  check('a loop goes right round and comes back upside down',
+        clear.info.inverted > 10 && clear.info.high - clear.info.low > 7,
+        `${clear.info.inverted} samples upside down, ` +
+        `${(clear.info.high - clear.info.low).toFixed(1)} blocks tall`);
+  check('and the track never runs back through itself, so he cannot ride onto it',
+        clear.coaster.gap > 1.6 && clear.slide.gap > 1.6,
+        `closest approach ${clear.coaster.gap} blocks on rails, ` +
+        `${clear.slide.gap} in a flume`);
+  check('two loops one after the other still clear each other',
+        clear.twice.gap > 1.6, `${clear.twice.gap} blocks at s=${clear.twice.at}`);
+  check('and a loop leaves along the heading it arrived on',
+        clear.turned < 0.02, `${clear.turned} radians out`);
+  note(`the loop clears itself by ${clear.coaster.gap} blocks ` +
+       `(a circle standing in the plane of travel managed 0.07)`);
+
   // ---- 6j: the water slide -------------------------------------------------
   /* The same curve, the same frames, the same gravity - a trough instead of two
      rails, a rubber ring instead of a car, and heavier brakes because water is

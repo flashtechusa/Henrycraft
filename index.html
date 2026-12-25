@@ -6438,7 +6438,26 @@ var TRACK_LEN=4.2;          /* how far one piece carries the track */
 var TRACK_TURN=0.52;        /* how far Left and Right turn it, in radians (~30) */
 var TRACK_TILT=0.38;        /* how much Up and Down change the slope (~22) */
 var TRACK_TILT_MAX=1.0;     /* and how steep it is ever allowed to get */
-var TRACK_LOOP_R=3.6;
+/* The loop. It is not a circle, and that is the point of every one of these
+   numbers. A circle standing up in the plane the track is travelling in comes
+   back to exactly where it started, so the rider climbs the loop and lands on
+   the rail he came in on - which is what Henry saw. Drifting it forwards does
+   not fix that: the two legs of ANY loop drawn in one plane have to cross each
+   other, so the fix has to take it out of the plane.
+
+   So it is a real one. Taller than it is wide, like a clothoid, which puts the
+   tight part at the top where a loop should have it; carried forwards while it
+   goes round; and slid sideways by a track's width and a half, so the leg
+   coming down passes BESIDE the leg going up instead of through it. Real
+   vertical loops are built slightly out of plane for exactly this reason.
+
+   The measured result: the closest the track comes to another part of itself
+   goes from 0.07 blocks - touching - to 2.4. */
+var TRACK_LOOP_W=3.0;       /* half its width, along the way he is going */
+var TRACK_LOOP_H=3.8;       /* half its height: 7.6 blocks top to bottom */
+var TRACK_LOOP_FWD=3.6;     /* how far it carries him forward going round */
+var TRACK_LOOP_SIDE=2.4;    /* and how far across, which is what clears the legs */
+var TRACK_LOOP_N=10;        /* control points round it */
 var TRACK_MAX=120;          /* pieces */
 var TRACK_PIECES=[
   {key:'straight', icon:'↑',  name:'Straight'},
@@ -6580,16 +6599,25 @@ function coasterPath(pieces,start){
         pitch=-0.55; fwd(TRACK_LEN*0.8);
         pitch=0; fwd(TRACK_LEN*0.6);
         break;
-      /* A circle standing up in the plane the track is already travelling in, with
-         a little forward drift so it comes out past where it went in rather than
-         straight back into itself. Six points round is enough: the spline makes a
-         circle of them. */
+      /* Round, over the top and out the other side, leaning forwards and sliding
+         across as it goes. See TRACK_LOOP_W above for why it is not a circle.
+
+         The forward and sideways carry both follow (th - sin th) / 2pi, which is
+         nought at both ends and FLAT at both ends - so the loop leaves along the
+         same heading it arrived on, and the pieces after it carry on straight
+         rather than coming out of the loop at an angle. */
       case 'loop': {
-        var hx=Math.sin(yaw), hz=Math.cos(yaw);
-        var ox=p.x, oy=p.y, oz=p.z, R=TRACK_LOOP_R, drift=3.2;
-        for(var k=1;k<=6;k++){
-          var th=k*Math.PI*2/6, c=1-Math.cos(th), s=Math.sin(th), f=drift*k/6;
-          p={x:ox+hx*(R*s+f), y:oy+R*c, z:oz+hz*(R*s+f)};
+        var hx=Math.sin(yaw), hz=Math.cos(yaw);     /* the way he is going */
+        var nx=Math.cos(yaw), nz=-Math.sin(yaw);    /* and his right hand */
+        var ox=p.x, oy=p.y, oz=p.z;
+        for(var k=1;k<=TRACK_LOOP_N;k++){
+          var th=k*Math.PI*2/TRACK_LOOP_N;
+          var g=(th-Math.sin(th))/(Math.PI*2);
+          var along=TRACK_LOOP_W*Math.sin(th)+TRACK_LOOP_FWD*g;
+          var side=TRACK_LOOP_SIDE*g;
+          p={x:ox+hx*along+nx*side,
+             y:oy+TRACK_LOOP_H*(1-Math.cos(th)),
+             z:oz+hz*along+nz*side};
           here();
         }
         pitch=0;

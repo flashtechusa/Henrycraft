@@ -1417,6 +1417,35 @@ bank hardest exactly where it is already upside down.
 The car and the camera are posed from that same frame, which is why the picture stays
 steady through a loop instead of snapping over at the top.
 
+### Why the loop is not a circle
+
+The first one was: a circle standing up in the plane the track was already travelling in.
+A circle returns to exactly where it started, so the track ran back through itself and
+Henry rode up the loop onto the rail he had come in on. The closest the track came to
+another part of itself was **0.07 blocks**.
+
+Drifting it forwards does not fix that, which is the interesting part. Join the entry and
+exit straights up and the whole thing is a closed curve that turns through 720&deg;, so its
+rotation number is 2 &mdash; and a curve like that **cannot** be drawn in a plane without
+crossing itself. Any amount of forward drift just moves the crossing. The fix has to leave
+the plane.
+
+So the loop now does three things a real one does. It is **taller than it is wide**, like
+a clothoid, which puts the tight part at the top where a loop should have it. It is
+**carried forwards** while it goes round. And it **slides sideways** by a track's width and
+a half, so the leg coming down passes beside the leg going up rather than through it
+&mdash; which is exactly why real vertical loops are built slightly out of plane.
+
+Both the forward and the sideways carry follow `(θ - sin θ) / 2π`, which is nought at both
+ends *and flat at both ends*. That matters: it means the loop leaves along the same
+heading it arrived on, so the pieces after it carry on straight instead of setting off at
+an angle. The track comes out a couple of blocks to the right, which is a lane change, not
+a turn.
+
+Closest approach is now **2.4 blocks**, measured by walking the whole track and comparing
+every pair of points that are more than three blocks apart along it. That number is a
+test, not a note.
+
 ### A water slide is the same thing, skinned twice
 
 Pick 🌊 **Water slide** instead of 🎢 **Coaster** at the top of the builder and the same
